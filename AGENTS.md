@@ -1,75 +1,42 @@
 # Agent Instructions
 
-This is a long-lived project. A resumed Codex thread may be about a narrow bug
-and is not the project brief. At the start of every Codex session in this repo,
+This is a long-lived, spec-driven project. A resumed conversation may be about
+one narrow bug; it is not the project brief. At the start of every session,
 before planning or editing:
 
-1. Read `PROJECT_CONTEXT.md` for the mission, architecture, workflow, and repo
-   map.
-2. Read `SPEC.md`; it is the behavioral contract and overrides summaries in
-   other documentation.
-3. Read `SHORTCUTS.md` for any input/keybinding task and `README.md` for any
-   user-facing install or operation task.
-4. Run `git status --short` and preserve all existing changes. Treat a dirty
-   worktree as user-owned unless the current task clearly created the change.
-5. Reconcile the current request with the repository and its recent history;
-   do not assume the resumed conversation describes the latest implementation.
+1. Read [SPEC.md](SPEC.md). It is the behavioral contract and overrides every
+   other document, including this one and your conversation history.
+2. Read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the change loop and the
+   definition of done, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for
+   where behavior lives.
+3. Read [SHORTCUTS.md](SHORTCUTS.md) for input or keybinding work and
+   [README.md](README.md) for user-facing install or operation work.
+4. Run `git status --short` and `gh issue list`. Treat a dirty worktree as the
+   user's unless the current task clearly created the change.
+5. Check the request against the code and recent history; do not assume the
+   conversation describes the latest implementation.
 
-## Behavioral contract
+## Rules
 
-`SPEC.md` is the behavioral contract for this repository.
-
-Before changing any of the following, read `SPEC.md` first:
-
-- workspace assignment or workspace naming
-- startup restore, window-state save/restore, restore guards, or saved-state files
-- generated AeroSpace, skhd, SketchyBar, LaunchAgent, or Accessibility helper behavior
-- global keybindings
-- install/refresh/revert behavior
-
-When a change affects behavior described by the spec, update `SPEC.md` in the
-same change. If the implementation changes but the spec does not, explicitly
-state why the spec remains correct.
-
-Prefer fake tests and generated-script syntax checks over live restore/save
-commands. Do not run live restore/save/repair commands against the user's
-current window state unless the requested task requires it and the expected
-state impact is clear.
-
-Generated files under `~/.config`, `~/Library/LaunchAgents`, and related live
-locations are outputs, not source. Make durable changes in this repository's
-generators (primarily `install.sh`), test them here, then use
-`./omarchy.sh refresh` only when the task calls for deployment.
-
-When investigating focus, workspace, restore, or launch-placement bugs, inspect
-the rotating diagnostics at `/tmp/omarchy_window_state.log` and
-`/tmp/omarchy_window_state.log.1` before changing behavior. Prefer read-only
-AeroSpace queries and fake tests over manipulating the live window layout.
-
-Before committing behavior changes, run:
-
-```bash
-scripts/check_spec_drift.sh
-```
-
-## Task tracking
-
-Track work in GitHub Issues on `zdrummond/omarchy-macos` using the `gh` CLI.
-Do not use beads (`bd`), TODO files, or Markdown checklists in the repo. Beads
-was retired on 2026-11-08 and its open issues were moved to GitHub.
-
-- At session start, run `gh issue list` to see open work. Read the relevant
-  issue with `gh issue view <n>` before starting on it.
-- Open an issue before starting non-trivial work, and for any bug or
-  follow-up found along the way that is not fixed in the same change. Use the
-  `bug` or `enhancement` label. Include the observed behavior, the cause if
-  known (with evidence from the diagnostics log), and acceptance criteria.
-- Record progress, deployment, and live-verification results as issue
-  comments. A fix is not done until its live behavior is verified, so
-  record that verification on the issue.
-- Reference the issue in commits (`Fixes #<n>` when the commit completes it).
-  The issue closes when that commit reaches `main` on GitHub. Close an issue
-  by hand with a short reason only when no commit finishes it.
-- The repository is public. Keep personal details out of issues: no names,
-  message or window titles, email addresses, or account details copied from
-  the live window list or logs.
+- **Spec first.** Any change to behavior described in `SPEC.md` (workspaces,
+  app assignment, placement, save/restore and guards, generated services,
+  global keybindings, install/refresh/revert) updates `SPEC.md` in the same
+  change, following the loop in `docs/DEVELOPMENT.md`. If the code changes and
+  the spec does not, state why the spec is still correct.
+- **Generator, not outputs.** Files under `~/.config`, `~/Library/LaunchAgents`
+  and `~/Applications/Omarchy *` are generated by `install.sh`. Change the
+  generator, test it, and deploy with `./omarchy.sh refresh` only when the task
+  calls for it.
+- **Protect live state.** Prefer fake tests and read-only AeroSpace queries.
+  Read `/tmp/omarchy_window_state.log` and `.log.1` before changing focus,
+  workspace, restore or placement behavior. Do not run live restore, save or
+  repair commands unless the task requires it and the effect on the saved
+  baseline is clear.
+- **Check before committing.** Run the fake suite and
+  `scripts/check_spec_drift.sh`.
+- **Track work in GitHub Issues** on `zdrummond/omarchy-macos` with `gh`. Open
+  an issue before non-trivial work and for any bug or follow-up you find but do
+  not fix. Record progress and live verification as issue comments. Do not use
+  beads (`bd`, retired 2026-11-08), TODO files or Markdown checklists.
+- **Public repository.** Keep names, message and window titles, email addresses
+  and account details out of issues, commits and docs.

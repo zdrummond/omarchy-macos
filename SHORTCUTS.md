@@ -1,5 +1,9 @@
 # omarchy-macos Keyboard Shortcuts
 
+The installed key map. The rules behind it (KEY and TXT requirements) are in
+[SPEC.md](SPEC.md); if this page and the spec disagree, the spec is right and
+this page has a bug.
+
 **Left Option (`L⌥`) is Omarchy Super. Right Option (`R⌥`) remains native
 macOS input, including terminal Meta input.** Left Option shortcuts work in
 every app, including Ghostty, WezTerm, Warp, iTerm2, and Terminal.
@@ -23,7 +27,10 @@ use slots `1`, `2`, and `3` when attached.
 | L⌥ + Shift + Tab | Previous workspace |
 | L⌥ + Command + Tab | Return to the former workspace |
 
-Standard **Command + Tab** remains the macOS application switcher.
+Standard **Command + Tab** remains the macOS application switcher. It lists
+running apps, not windows: an app whose last window was closed (with L⌥ + W,
+for example) is still running and shows no window when chosen. Click its Dock
+icon to reopen a window, or quit it with Command + Q.
 
 ## Text Navigation
 
@@ -108,6 +115,6 @@ events. Use a terminal for this diagnostic because a shortcut may not fire
 while Secure Input is active.
 
 ```sh
-./install.sh secure-input
-./install.sh secure-input --watch
+./omarchy.sh secure-input
+./omarchy.sh secure-input --watch
 ```

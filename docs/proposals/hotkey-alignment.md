@@ -1,9 +1,12 @@
-# Omarchy Hotkey Alignment Plan
+# Proposal: Omarchy Hotkey Alignment
 
-Status: Phase 1 is implemented in the repository generator and installed on
-the Mac. Phases 2–5 remain roadmap items.
+> **Status:** Phase 1 shipped. Its behavior is now specified under `KEY` and
+> `TXT` in [SPEC.md](../../SPEC.md), and the installed map is
+> [SHORTCUTS.md](../../SHORTCUTS.md). Phases 2–5 are proposals tracked in
+> [#7](https://github.com/zdrummond/omarchy-macos/issues/7). Nothing here is
+> contract until it is added to `SPEC.md`.
 
-Upstream reference reviewed 2026-08-07:
+Upstream reference reviewed 2026-08-07 (re-check before starting a phase):
 <https://learn.omacom.io/2/the-omarchy-manual/53/hotkeys>
 
 ## Goal
@@ -30,11 +33,13 @@ Examples: Omarchy `Super+Alt+Space` becomes `L⌥+⌃+Space`, and
 `Super+Ctrl+L` becomes `L⌥+⌘+L`. Right Option remains native and plain macOS
 `⌘+Tab` remains untouched.
 
-## Current high-impact mismatches
+## Mismatches resolved by Phase 1
 
-These explain most of the immediate muscle-memory breakage:
+Before Phase 1, these chords caused most of the muscle-memory breakage. Each
+now uses the Omarchy pattern, except `⌥+P`, which stays unbound because
+AeroSpace has no pseudo-window mode.
 
-| Action | Current macOS chord | Current Omarchy pattern |
+| Action | Pre-Phase-1 macOS chord | Omarchy pattern (now installed) |
 | --- | --- | --- |
 | Close window | `⌥+⇧+Q` | `⌥+W` |
 | Toggle tile/float | `⌥+⇧+Space` | `⌥+T` |
@@ -137,9 +142,11 @@ macOS changes Fn+Arrow into Home/End/Page Up/Page Down behavior. Consequently,
 would require an optional low-level remapper and more invasive event handling;
 the toggle is the safer design.
 
-## Phase 1 — Canonical navigation and window management
+## Phase 1 — Canonical navigation and window management (shipped)
 
-This is the highest-value muscle-memory pass and should land atomically with
+Kept as the record of what Phase 1 changed; the installed behavior is in
+`SPEC.md` and `SHORTCUTS.md`. This was the highest-value muscle-memory pass and
+landed atomically with
 updated generated-config tests, `SHORTCUTS.md`, the desktop cheatsheet, and
 `SPEC.md`.
 

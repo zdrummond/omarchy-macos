@@ -27,6 +27,27 @@ case "${1:-}" in
     ;;
 esac
 
+cd "$(git rev-parse --show-toplevel)"
+
+# Requirement IDs (SPEC.md "**PREFIX-n Title.**") must be unique, and every ID
+# cited in the docs or tests must be defined (or listed as retired) there.
+defined_ids="$(grep -oE '^\*\*[A-Z]+-[0-9]+ ' SPEC.md | tr -d '* ' | sort)"
+duplicate_ids="$(uniq -d <<< "$defined_ids")"
+if [ -n "$duplicate_ids" ]; then
+  printf 'SPEC.md defines these requirement IDs more than once:\n%s\n' "$duplicate_ids" >&2
+  exit 1
+fi
+id_prefixes="$(sed -E 's/-[0-9]+$//' <<< "$defined_ids" | sort -u | paste -sd'|' -)"
+if [ -n "$id_prefixes" ]; then
+  cited_ids="$(grep -ohE "\\b($id_prefixes)-[0-9]+\\b" \
+    SPEC.md AGENTS.md README.md SHORTCUTS.md docs/*.md docs/*/*.md tests/*.sh 2>/dev/null | sort -u || true)"
+  undefined_ids="$(comm -13 <(printf '%s\n' "$defined_ids") <(printf '%s\n' "$cited_ids") | sed '/^$/d')"
+  if [ -n "$undefined_ids" ]; then
+    printf 'These requirement IDs are cited but not defined in SPEC.md:\n%s\n' "$undefined_ids" >&2
+    exit 1
+  fi
+fi
+
 if [ "$cached" -eq 1 ]; then
   changed_files="$(git diff --cached --name-only)"
 else
