@@ -27,6 +27,10 @@ use slots `1`, `2`, and `3` when attached.
 | L⌥ + Shift + Tab | Previous workspace |
 | L⌥ + Command + Tab | Return to the former workspace |
 
+Moving a window with L⌥ + Shift (+ Control) + 1–0, or to another monitor with
+L⌥ + Shift + Control + Arrow, makes that workspace the window's home: an
+assigned app's window otherwise always returns to its assigned workspace.
+
 Standard **Command + Tab** remains the macOS application switcher. It lists
 running apps, not windows: an app whose last window was closed (with L⌥ + W,
 for example) is still running and shows no window when chosen. Click its Dock

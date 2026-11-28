@@ -153,8 +153,12 @@ cat > "$STATE_FILE" <<'JSON'
   ]
 }
 JSON
-run_restore
+explicit_file="$TMP_ROOT/explicit_placements"
+printf '101|com.apple.Notes|09\n' > "$explicit_file"
+OMARCHY_EXPLICIT_PLACEMENTS="$explicit_file" run_restore
 assert_moves "101|07"
+# SPEC APP-3: restore clears explicit placement records.
+[[ ! -e "$explicit_file" ]] || { printf 'restore left explicit placements behind\n' >&2; exit 1; }
 
 write_monitors "1|Built-in Display" "2|DELL U2723QE"
 write_windows "201|01|Safari|com.apple.Safari|Docs"

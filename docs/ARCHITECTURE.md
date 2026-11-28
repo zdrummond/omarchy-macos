@@ -34,8 +34,10 @@ until the next refresh.
 **New window** (PLC): AeroSpace detects a window → the catch-all callback runs
 `window_state_debounced_save.sh window-detected` and `new_window_placement.sh
 <id>` → placement takes the lock, applies the PLC rules in order, issues at
-most one `move-node-to-workspace --focus-follows-window`, requests a debounced
-save and runs `responsive_layout.sh` for the final workspace.
+most one `move-node-to-workspace` (with `--focus-follows-window` only for a
+launch), requests a debounced save and runs `responsive_layout.sh` for the
+final workspace. For an assigned app, the target is the window's explicit
+placement record, else its assigned workspace (APP-5, APP-6).
 
 **Login** (SAV-4, RST): the saver starts and writes the pending startup guard →
 AeroSpace starts and runs `startup_restore.sh` → restore takes over the guard,
@@ -46,7 +48,8 @@ grace-period worker.
 **Workspace switch** (WS): skhd → `goto_space.sh <key> [--move|--move-follow]`
 → resolves the monitor under the mouse → focuses the monitor, pins the
 workspace, activates it → `workspace_change_log.sh` records the transition
-(DIAG-3).
+(DIAG-3). The move variants, and `move_node_to_monitor_and_save.sh`, also
+record the moved window's new workspace as its explicit placement (APP-6).
 
 ## Files
 
@@ -87,6 +90,7 @@ workspace, activates it → `workspace_change_log.sh` records the transition
 | `$TMPDIR/omarchy_window_state_restore_incomplete` | Incomplete-restore marker (RST-6) |
 | `$TMPDIR/omarchy_window_placement.lock` | Placement lock (PLC-2) |
 | `$TMPDIR/omarchy_last_launch_placement` | Same-launch record (PLC-6) |
+| `$TMPDIR/omarchy_explicit_placements` | `window-id\|bundle-id\|workspace` for explicitly moved windows; cleared by restore (APP-6) |
 | `/tmp/omarchy_window_state.log`, `.log.1` | Shared diagnostic log and prior-day archive (DIAG-1) |
 
 `$TMPDIR` falls back to `/tmp`. Check these markers before and after any live

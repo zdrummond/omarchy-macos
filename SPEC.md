@@ -183,14 +183,36 @@ in `~/.config/sketchybar/space_aliases`). All others are unnamed. Key `0`
 (`00`, `10`, …) is unnamed and reserved as the fallback destination.
 Verified by: `new_window_placement`, `sketchybar_alias`.
 
-**APP-3 Assigned workspaces are authoritative.** Saved window state may place
-unassigned apps but MUST NOT keep an assigned app away from its workspace
-during restore or repair.
+**APP-3 Assigned workspaces are authoritative in restore.** Saved window state
+may place unassigned apps but MUST NOT keep an assigned app away from its
+APP-1 workspace during restore or repair. A restore (startup or manual) also
+clears every explicit placement record (APP-6), so afterwards each assigned
+window's home is its APP-1 workspace again.
 Verified by: `window_state`, `startup_restore`.
 
 **APP-4 Message workspace is reserved.** During startup repair and restore,
 unassigned windows found on or saved to `02` move to `08`.
 Verified by: `window_state`, `space_state`.
+
+**APP-5 Assigned apps stay home.** Unless the user explicitly moves it, a
+tiled window of an assigned app MUST appear only on its home workspace. Home
+is the workspace the user last explicitly moved that window to (APP-6), or
+otherwise its APP-1 workspace. This covers every newly detected window:
+launches, windows of apps that are already running, windows opened in the
+background, and existing windows that reappear after their app was hidden or
+the window was minimized (AeroSpace re-detects these on the focused
+workspace). Placement enforces it through PLC-5, PLC-7 and PLC-8. Floating
+windows are exempt (PLC-3) so dialogs stay where the user is looking.
+Verified by: `new_window_placement`.
+
+**APP-6 Explicit placement.** The move chords `L⌥+Shift+<number>`,
+`L⌥+Shift+Control+<number>` and `L⌥+Shift+Control+Arrow` record the moved
+window's ID, bundle ID and new workspace in
+`$TMPDIR/omarchy_explicit_placements`. A record names that window's home
+(APP-5) until the same window is moved again or a restore clears the records
+(APP-3). A record applies only while the window keeps the recorded bundle ID.
+Records are not saved across reboot.
+Verified by: `goto_space`, `new_window_placement`.
 
 ## PLC — New-window placement
 
@@ -225,8 +247,8 @@ window stays where it opened.
 Verified by: `new_window_placement`.
 
 **PLC-5 Destination.**
-- An assigned app's destination is its APP-1 workspace. If the window is
-  already there, nothing moves.
+- An assigned app's destination is its home workspace (APP-5). If the window
+  is already there, nothing moves.
 - An unassigned app that opens on an unnamed workspace stays there.
 - An unassigned app that opens on a named workspace targets the nearest empty
   unnamed workspace on the same monitor slot, by number-row key distance from
@@ -243,24 +265,34 @@ Verified by: `new_window_placement`.
 
 **PLC-7 App already here.** If the app already has an older window (lower
 window ID) on the workspace where the new window appeared, the new window
-stays and splits beside it. This applies to assigned apps too. Windows created
-in the same launch have higher IDs and do not count.
+stays and splits beside it (for example `⌘+N`). For an assigned app this
+applies only when such an older window was explicitly placed on that
+workspace (APP-6); the new window is then recorded as explicitly placed there
+too. Otherwise an assigned app's window goes home (APP-5). Windows created in
+the same launch have higher IDs and do not count.
 Verified by: `new_window_placement`.
 
-**PLC-8 Launch intent.** A window moves only if its app is frontmost on the
+**PLC-8 Launch intent.** A window is a launch when its app is frontmost on the
 workspace where it appeared, meaning the focused window's bundle ID and
 workspace match. Focus is rechecked for up to 500 ms
-(`OMARCHY_FRONT_WAIT_MS`). A background app's window, or one created on a
-workspace the user is not looking at, stays with no move and no follow.
+(`OMARCHY_FRONT_WAIT_MS`).
+- A launch moves to its destination and the view follows (PLC-9).
+- An assigned app's window that is not a launch still moves home (APP-5), but
+  without follow: the view and focus MUST NOT change.
+- An unassigned app's window that is not a launch (a background app's window,
+  or one created on a workspace the user is not looking at) stays, with no
+  move and no follow.
+
 Verified by: `new_window_placement`.
 
-**PLC-9 Move and follow.** A launch move is one
+**PLC-9 Moves.** A launch move is one
 `move-node-to-workspace --window-id <id> --focus-follows-window <target>`
-command. There is no separate focus command, settle delay, re-check if an app
-later pulls focus back, or return when the window closes.
+command. A move without follow (PLC-6, PLC-8) is the same command without
+`--focus-follows-window`. There is no separate focus command, settle delay,
+re-check if an app later pulls focus back, or return when the window closes.
 Verified by: `new_window_placement`.
 
-**PLC-10 After a move.** After a launch or same-launch move, an automatic save
+**PLC-10 After a move.** After any placement move, an automatic save
 is requested (SAV-2) and the responsive layout check (LAY-3) runs for the
 window's final workspace.
 Verified by: `new_window_placement`, `responsive_layout`.
@@ -446,8 +478,9 @@ rotates daily and keeps only the current log and one prior-day archive
 Verified by: `window_state_saver`.
 
 **DIAG-2 Placement decisions.** Each placement decision is logged with window
-ID, app identity, source and target workspaces, and the reason a window stayed
-(floating, app already on workspace, app not frontmost, exemption or guard).
+ID, app identity, source and target workspaces, whether the view followed,
+and the reason a window stayed (floating, app already on workspace, app not
+frontmost, exemption or guard).
 Verified by: `new_window_placement`.
 
 **DIAG-3 Workspace changes.** Every focused-workspace change logs the previous
@@ -532,7 +565,7 @@ the requirement on purpose.
 | Requirement | Deviation | Issue |
 |---|---|---|
 | RST-6, SAV-3 | When the grace period ends with no windows open, the timeout save writes an empty snapshot and re-enables automatic saves. A slow login can lose the pre-reboot layout. | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
-| RST-1, APP-3 | Windows that appear after restore's retry window are never matched to the saved snapshot. Assigned apps reopened together at login are treated as background windows by PLC-8 and stay on the focused workspace. | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
+| RST-1 | Windows that appear after restore's retry window are never matched to the saved snapshot, so unassigned apps reopened late at login stay where macOS puts them. (Assigned apps now go home through APP-5.) | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
 | SAV-1 | History is count-based, so a burst of automatic saves can evict the last good snapshot within minutes. | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
 
 Verification caveat: some fake tests use bare `[[ ]]` assertions, which do not

@@ -18,6 +18,7 @@ GUARD_FILE="$TMPDIR/omarchy_window_state_restore_active"
 NATIVE_INPUT_FILE="$TMPDIR/omarchy_native_input_active"
 LAUNCH_STATE="$TMPDIR/omarchy_last_launch_placement"
 LOCK_DIR="$TMPDIR/omarchy_window_placement.lock"
+EXPLICIT_FILE="$TMPDIR/omarchy_explicit_placements"
 ALIAS_FILE="$SKETCHY_DIR/space_aliases"
 HELPER="$CONFIG_DIR/new_window_placement.sh"
 
@@ -249,12 +250,24 @@ run_case 101
 expect 'responsive:window-detected-settled-04:101'
 grep -Fq 'app already on workspace; window stays window=101' "$LOG_FILE"
 
-# Same rule for assigned apps: a second Gmail window next to a moved one stays.
+# PLC-7/APP-5: for an assigned app, an older window off its home does not hold
+# a new window there unless that older window was explicitly placed (APP-6).
 windows '30|04|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|Inbox' \
   '31|04|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|Compose'
 focus_row '31|04|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|Compose'
 run_case 31
+expect $'move-follow:31:01\nsave:launch-placement-01\nresponsive:launch-placement-01:31'
+
+# PLC-7/APP-6: next to an explicitly placed window, Cmd-N stays and inherits
+# the explicit placement.
+windows '30|04|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|Inbox' \
+  '31|04|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|Compose'
+printf '30|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|04\n' > "$EXPLICIT_FILE"
+run_case 31
 expect 'responsive:window-detected-settled-04:31'
+grep -Fq 'app already on workspace; window stays window=31' "$LOG_FILE" || fail
+grep -Fxq '31|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|04' "$EXPLICIT_FILE" || fail
+rm -f "$EXPLICIT_FILE"
 
 # Windows created together in one launch do not count as "already here":
 # only lower (older) window ids do.
@@ -270,11 +283,50 @@ run_case 62
 expect 'responsive:window-detected-settled-01:62'
 grep -Fq 'app not frontmost on its workspace; window stays window=62' "$LOG_FILE"
 
-# A background assigned app does not move either (the Xfinity Assistant case).
+# PLC-8/APP-5: a background assigned app's window still goes home, without
+# follow, so the view stays where the user is (the Xfinity Assistant case).
 windows '2970|09|Messages|com.apple.MobileSMS|Xfinity Assistant'
 focus_row '2636|09|Google Chrome|com.google.Chrome|Search'
 run_case 2970
-expect 'responsive:window-detected-settled-09:2970'
+expect $'move:2970:02\nsave:assigned-home-02\nresponsive:assigned-home-02:2970'
+grep -Fq 'assigned window moved home without follow window=2970 from=09 to=02' "$LOG_FILE" || fail
+[[ "$(cat "$FOCUSED_FILE")" == '2636|09|Google Chrome|com.google.Chrome|Search' ]] || fail
+[[ ! -e "$LAUNCH_STATE" ]] || fail
+
+# APP-5: the 11/27 iTerm incident. An existing window re-detected on the
+# focused workspace after its app was hidden goes home without follow.
+windows '705|00|Google Chrome|com.google.Chrome|' '112|00|iTerm2|com.googlecode.iterm2|Shell'
+focus_row '705|00|Google Chrome|com.google.Chrome|'
+run_case 112
+expect $'move:112:04\nsave:assigned-home-04\nresponsive:assigned-home-04:112'
+
+# APP-6: an explicitly placed window's home is where the user put it, with or
+# without follow depending on launch intent.
+printf '112|com.googlecode.iterm2|07\n' > "$EXPLICIT_FILE"
+run_case 112
+expect $'move:112:07\nsave:assigned-home-07\nresponsive:assigned-home-07:112'
+windows '705|00|Google Chrome|com.google.Chrome|' '112|00|iTerm2|com.googlecode.iterm2|Shell'
+focus_row '112|00|iTerm2|com.googlecode.iterm2|Shell'
+run_case 112
+expect $'move-follow:112:07\nsave:launch-placement-07\nresponsive:launch-placement-07:112'
+# Already on its explicit home: nothing moves.
+windows '112|07|iTerm2|com.googlecode.iterm2|Shell'
+focus_row '112|07|iTerm2|com.googlecode.iterm2|Shell'
+run_case 112
+expect 'responsive:assigned-window-settled-07:112'
+# A record only applies to the same app (window IDs can be reused).
+printf '112|com.example.other|07\n' > "$EXPLICIT_FILE"
+windows '112|00|iTerm2|com.googlecode.iterm2|Shell'
+focus_row '705|00|Google Chrome|com.google.Chrome|'
+run_case 112
+expect $'move:112:04\nsave:assigned-home-04\nresponsive:assigned-home-04:112'
+rm -f "$EXPLICIT_FILE"
+
+# PLC-3: floating windows of assigned apps (dialogs) still stay put.
+windows '1220|00|iTerm2|com.googlecode.iterm2|Update|floating'
+focus_row '705|00|Google Chrome|com.google.Chrome|'
+run_case 1220
+expect 'onscreen:500:1220:1'
 
 # The app is frontmost but on another workspace: you are not looking at the
 # window's workspace, so it stays.
@@ -421,6 +473,22 @@ rmdir "$LOCK_DIR"
 wait "$waiting"
 expect $'move-follow:81:08\nsave:launch-placement-08\nresponsive:launch-placement-08:81'
 [[ ! -e "$LOCK_DIR" ]] || fail
+
+# APP-6 record helper: replaces a window's earlier record, looks up the
+# workspace when none is given, and ignores windows without identity.
+rm -f "$EXPLICIT_FILE"
+windows '112|13|iTerm2|com.googlecode.iterm2|Shell'
+(
+  source "$CONFIG_DIR/omarchy_space_state.sh"
+  omarchy_record_explicit_placement 112 com.googlecode.iterm2 07
+  omarchy_record_explicit_placement 112 com.googlecode.iterm2
+  omarchy_record_explicit_placement '' com.googlecode.iterm2 07
+  omarchy_record_explicit_placement 113 '' 07
+  [[ "$(omarchy_explicit_workspace_for_window 112 com.googlecode.iterm2)" == 13 ]] || exit 1
+  ! omarchy_explicit_workspace_for_window 112 com.example.other >/dev/null || exit 1
+) || fail
+[[ "$(cat "$EXPLICIT_FILE")" == '112|com.googlecode.iterm2|13' ]] || fail
+rm -f "$EXPLICIT_FILE"
 
 # The generated off-screen helper must compile; the installer hides its errors.
 if command -v swiftc >/dev/null 2>&1; then

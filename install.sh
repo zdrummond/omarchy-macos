@@ -1764,6 +1764,41 @@ omarchy_nearest_empty_unnamed_workspace() {
   printf '%s\n' "$target"
 }
 
+# Explicit placement records (SPEC APP-6): window-id|bundle-id|workspace for
+# windows the user moved with a move chord. Placement treats the recorded
+# workspace as the window's home. Restore clears the file.
+omarchy_explicit_placements_file() {
+  printf '%s\n' "${OMARCHY_EXPLICIT_PLACEMENTS:-${TMPDIR:-/tmp}/omarchy_explicit_placements}"
+}
+
+omarchy_record_explicit_placement() {
+  local window_id="${1:-}" bundle_id="${2:-}" workspace="${3:-}" file tmp
+  [[ "$window_id" =~ ^[0-9]+$ ]] || return 0
+  [ -n "$bundle_id" ] || return 0
+  if [ -z "$workspace" ]; then
+    workspace=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null |
+      awk -F'|' -v id="$window_id" '$1 == id { print $2; exit }') || true
+  fi
+  [[ "$workspace" =~ ^[0-9][0-9]$ ]] || return 0
+  file=$(omarchy_explicit_placements_file)
+  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || return 0
+  {
+    if [ -f "$file" ]; then
+      awk -F'|' -v id="$window_id" '$1 != id' "$file" | tail -n 199
+    fi
+    printf '%s|%s|%s\n' "$window_id" "$bundle_id" "$workspace"
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  mv "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+}
+
+omarchy_explicit_workspace_for_window() {
+  local file
+  file=$(omarchy_explicit_placements_file)
+  [ -f "$file" ] || return 1
+  awk -F'|' -v id="${1:-}" -v bundle="${2:-}" \
+    '$1 == id && $2 == bundle { ws = $3 } END { if (ws == "") exit 1; print ws }' "$file"
+}
+
 omarchy_repair_app_assigned_workspaces() {
   local rows line window_id workspace app_name bundle_id target
   rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}|%{app-name}|%{app-bundle-id}' 2>/dev/null) || return 1
@@ -1843,10 +1878,12 @@ WORKSPACE_CHANGE_LOG_EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One placement decision for every newly detected window. A window moves only
-# when it is a launch: its app has no older window on the workspace where it
-# appeared, and that app is frontmost there. Every launch move follows, in one
-# AeroSpace command. Anything else stays where it was created.
+# One placement decision for every newly detected window (SPEC PLC, APP-5).
+# A launch (app frontmost where its window appeared) moves to its destination
+# and the view follows, in one AeroSpace command. An assigned app's tiled
+# window always goes home (its explicit placement, else its assigned
+# workspace); when it is not a launch it moves without follow. Other windows
+# stay where they were created.
 source "$HOME/.config/aerospace/omarchy_space_state.sh"
 
 TMP_ROOT="${TMPDIR:-/tmp}"
@@ -1972,9 +2009,14 @@ if [ "$layout" = "floating" ]; then
 fi
 
 assigned=$(omarchy_assigned_workspace_for_app "$app_name" "$bundle_id" 2>/dev/null || true)
+home=""
 if [ -n "$assigned" ]; then
-  if [ "$assigned" = "$workspace" ]; then
-    check_responsive_layout "assigned-window-settled-$assigned"
+  # APP-5/APP-6: home is where the user explicitly put this window, else the
+  # app's assigned workspace.
+  home=$(omarchy_explicit_workspace_for_window "$window_id" "$bundle_id" 2>/dev/null || true)
+  [[ "$home" =~ ^[0-9][0-9]$ ]] || home="$assigned"
+  if [ "$home" = "$workspace" ]; then
+    check_responsive_layout "assigned-window-settled-$home"
     exit 0
   fi
 elif ! omarchy_is_named_workspace "$workspace"; then
@@ -2013,8 +2055,26 @@ windows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{w
 # The app was already here: a new window (Cmd-N) splits next to its older
 # windows. Window ids increase, so lower ids are the windows that came first;
 # windows created alongside this one in the same launch are not counted.
-if awk -F'|' -v id="$window_id" -v ws="$workspace" -v bundle="$bundle_id" \
-  '($1 + 0) < (id + 0) && $2 == ws && $3 == bundle { found = 1 } END { exit !found }' <<< "$windows"; then
+# For an assigned app this holds only beside a window the user explicitly
+# placed here (PLC-7); the new window inherits that placement.
+older_here=$(awk -F'|' -v id="$window_id" -v ws="$workspace" -v bundle="$bundle_id" \
+  '($1 + 0) < (id + 0) && $2 == ws && $3 == bundle { print $1 }' <<< "$windows")
+stays_beside=0
+if [ -n "$older_here" ]; then
+  if [ -z "$assigned" ]; then
+    stays_beside=1
+  else
+    while IFS= read -r older_id; do
+      [ -n "$older_id" ] || continue
+      if [ "$(omarchy_explicit_workspace_for_window "$older_id" "$bundle_id" 2>/dev/null || true)" = "$workspace" ]; then
+        stays_beside=1
+        omarchy_record_explicit_placement "$window_id" "$bundle_id" "$workspace" || true
+        break
+      fi
+    done <<< "$older_here"
+  fi
+fi
+if [ "$stays_beside" -eq 1 ]; then
   log_msg "app already on workspace; window stays window=$window_id workspace=$workspace app=$app_name bundle=$bundle_id; no rehome or follow"
   check_responsive_layout "window-detected-settled-$workspace"
   exit 0
@@ -2032,13 +2092,25 @@ while :; do
   sleep 0.05
 done
 if [ "$front" != "$bundle_id|$workspace" ]; then
+  if [ -n "$assigned" ]; then
+    # APP-5/PLC-8: not a launch, but assigned windows still go home. Without
+    # follow, so the view and focus stay where the user is.
+    if "$OMARCHY_AEROSPACE_BIN" move-node-to-workspace --window-id "$window_id" "$home" >/dev/null 2>&1; then
+      log_msg "assigned window moved home without follow window=$window_id from=$workspace to=$home app=$app_name bundle=$bundle_id focused=${front:-none}"
+      record_layout "assigned-home-$home"
+    else
+      log_msg "assigned window home move failed window=$window_id from=$workspace to=$home app=$app_name bundle=$bundle_id"
+      check_responsive_layout "window-detected-move-failed-$workspace"
+    fi
+    exit 0
+  fi
   log_msg "app not frontmost on its workspace; window stays window=$window_id workspace=$workspace app=$app_name bundle=$bundle_id focused=${front:-none}; no rehome or follow"
   check_responsive_layout "window-detected-settled-$workspace"
   exit 0
 fi
 
 if [ -n "$assigned" ]; then
-  target="$assigned"
+  target="$home"
 else
   target=$(omarchy_nearest_empty_unnamed_workspace "$workspace" "$windows" "$window_id" 2>/dev/null || true)
 fi
@@ -2487,6 +2559,7 @@ my $restore_delay = $ENV{OMARCHY_WINDOW_RESTORE_DELAY} || 2;
 my $save_wait_attempts = $ENV{OMARCHY_WINDOW_SAVE_WAIT_ATTEMPTS} || 60;
 my $skip_empty_save = $ENV{OMARCHY_WINDOW_SKIP_EMPTY_SAVE} || 0;
 my $tmp_dir = $ENV{TMPDIR} || "/tmp";
+my $explicit_placements = $ENV{OMARCHY_EXPLICIT_PLACEMENTS} || "$tmp_dir/omarchy_explicit_placements";
 my $restore_guard = $ENV{OMARCHY_WINDOW_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_active";
 my $startup_restore_guard = $ENV{OMARCHY_WINDOW_STARTUP_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_startup_restore_active";
 my $partial_restore_guard = $ENV{OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_incomplete";
@@ -3052,6 +3125,9 @@ sub restore_state {
     my $complete = eval { restore_state_inner() };
     my $err = $@;
     unlink $restore_guard;
+    # SPEC APP-3: restore returns assigned apps to their assigned workspaces,
+    # so explicit placements from before it no longer apply.
+    unlink $explicit_placements;
     die $err if $err;
     if ($complete) {
         unlink $partial_restore_guard;
@@ -3207,7 +3283,13 @@ set -euo pipefail
 
 DIRECTION="${1:?usage: move_node_to_monitor_and_save.sh left|right|up|down|next|prev}"
 
+source "$HOME/.config/aerospace/omarchy_space_state.sh"
+
+window_id="" bundle_id=""
+IFS='|' read -r window_id bundle_id < <(aerospace list-windows --focused --format '%{window-id}|%{app-bundle-id}' 2>/dev/null | head -n 1 || true) || true
 aerospace move-node-to-monitor "$DIRECTION"
+# SPEC APP-6: the window's new workspace becomes its home.
+omarchy_record_explicit_placement "$window_id" "$bundle_id" || true
 "$HOME/.config/aerospace/window_state_debounced_save.sh" "move-node-to-monitor-$DIRECTION" >/dev/null 2>&1 || true
 "$HOME/.config/aerospace/responsive_layout.sh" "move-node-to-monitor-$DIRECTION" >/dev/null 2>&1 || true
 WINDOW_STATE_MONITOR_MOVE_HELPER_EOF
@@ -3430,10 +3512,17 @@ omarchy_monitor_id_for_slot "$TARGET_SLOT" >/dev/null || {
 
 omarchy_repair_detached_monitor_workspaces || true
 
+focused_window() {
+  window_id="" bundle_id=""
+  IFS='|' read -r window_id bundle_id < <(aerospace list-windows --focused --format '%{window-id}|%{app-bundle-id}' 2>/dev/null | head -n 1 || true) || true
+}
+
 case "$ACTION" in
   --move-follow)
-    window_id=$(aerospace list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)
+    focused_window
     aerospace move-node-to-workspace "$TARGET"
+    # SPEC APP-6: an explicit move makes this workspace the window's home.
+    omarchy_record_explicit_placement "$window_id" "$bundle_id" "$TARGET" || true
     omarchy_switch_workspace_on_slot_monitor "$TARGET"
     if [[ "$window_id" =~ ^[0-9]+$ ]]; then
       aerospace focus --window-id "$window_id" >/dev/null 2>&1 || true
@@ -3443,7 +3532,9 @@ case "$ACTION" in
     "$HOME/.config/sketchybar/plugins/hide_bar.sh" >/dev/null 2>&1 || true
     ;;
   --move)
+    focused_window
     aerospace move-node-to-workspace "$TARGET"
+    omarchy_record_explicit_placement "$window_id" "$bundle_id" "$TARGET" || true
     "$HOME/.config/aerospace/window_state_debounced_save.sh" "move-node-to-workspace-$TARGET" >/dev/null 2>&1 || true
     "$HOME/.config/aerospace/responsive_layout.sh" "move-node-to-workspace-$TARGET" >/dev/null 2>&1 || true
     ;;

@@ -60,18 +60,27 @@ first six workspaces are named, and these apps belong to them:
 | 05 | Editors | Zed, Antigravity |
 | 06 | Agents | Claude, Gemini, ChatGPT |
 
-**New windows.** When you launch an app, its window goes where it belongs and
-your view follows. Assigned apps go to their workspace. Other apps stay where
-they open, unless that is a named workspace, in which case they move to the
-nearest empty unnamed workspace. This works the same from the Dock, Spotlight,
-Raycast and the shortcuts.
+**Assigned apps only appear on their workspace.** Any window of an assigned app
+goes to that app's workspace: a launch, a window opened in the background, or a
+window that comes back after you hid the app or minimized it. If you launched
+it, your view follows. If you didn't, the window moves and your view stays put.
+The exception is a window you moved yourself with `L⌥+Shift+number` or
+`L⌥+Shift+Control+Arrow`: that window's home is wherever you put it, and new
+windows it opens with `⌘+N` stay beside it. A restore puts everything back on
+its assigned workspace.
 
-Only real launches move: the app must be frontmost on the workspace you are
-looking at, with no older window there. So `⌘+N` splits beside the existing
-window, background apps' popups stay put, dialogs float where they appear, and
-closing a window never jumps you back. 1Password, Touch ID prompts and Steam
-notifications stay on the current workspace. A floating window that reopens
-off-screen is centered on its display.
+**Other new windows.** When you launch an unassigned app, its window stays
+where it opens and your view follows, unless it opens on a named workspace; then
+it moves to the nearest empty unnamed workspace. Only real launches move: the
+app must be frontmost on the workspace you are looking at, with no older window
+there. So `⌘+N` splits beside the existing window and background apps' popups
+stay put. This works the same from the Dock, Spotlight, Raycast and the
+shortcuts.
+
+Dialogs float where they appear, for any app, and closing a window never jumps
+you back. 1Password, Touch ID prompts and Steam notifications stay on the
+current workspace. A floating window that reopens off-screen is centered on its
+display.
 
 **Bar.** SketchyBar is hidden until `L⌥+Z`. It appears on its own to show
 `Restoring windows`, `Restore incomplete`, `Native Input` or an `AX:`
@@ -95,8 +104,8 @@ the layout.
 ```
 
 Known issue: after a very slow login, apps can open after the restore has
-given up, land on one workspace, and replace the saved layout.
-`restore-window-state` fixes the placement of assigned apps. See
+given up. Assigned apps still go to their workspaces, but unassigned apps stay
+where macOS opens them and that layout can replace the saved one. See
 [#4](https://github.com/zdrummond/omarchy-macos/issues/4).
 
 ## Control-arrow word navigation
