@@ -33,8 +33,9 @@ Every behavior change, including bug fixes, goes through these steps.
 
 ### 1. Issue
 
-Open or pick up a GitHub issue on `zdrummond/omarchy-macos` (`gh issue list`,
-`gh issue view <n>`). Label it `bug` or `enhancement`. Record the observed
+Open or pick up a GitHub issue on `zdrummond/omarchy-macos`
+(`gh issue list -R zdrummond/omarchy-macos`, `gh issue view <n> -R …`; always
+pass `-R`, see AGENTS.md). Label it `bug` or `enhancement`. Record the observed
 behavior, the cause if known (with evidence from the diagnostics log), and
 acceptance criteria. Name the requirement IDs involved.
 

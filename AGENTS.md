@@ -11,8 +11,9 @@ before planning or editing:
    where behavior lives.
 3. Read [SHORTCUTS.md](SHORTCUTS.md) for input or keybinding work and
    [README.md](README.md) for user-facing install or operation work.
-4. Run `git status --short` and `gh issue list`. Treat a dirty worktree as the
-   user's unless the current task clearly created the change.
+4. Run `git status --short` and `gh issue list -R zdrummond/omarchy-macos`.
+   Treat a dirty worktree as the user's unless the current task clearly created
+   the change.
 5. Check the request against the code and recent history; do not assume the
    conversation describes the latest implementation.
 
@@ -38,5 +39,8 @@ before planning or editing:
   an issue before non-trivial work and for any bug or follow-up you find but do
   not fix. Record progress and live verification as issue comments. Do not use
   beads (`bd`, retired 2026-11-08), TODO files or Markdown checklists.
+- **Always pass `-R zdrummond/omarchy-macos` to `gh`.** `origin` is an SSH
+  remote. Without `-R`, `gh` runs `ssh` to resolve it, which asks the SSH agent
+  for the key and prompts the user, even though issue commands only need HTTPS.
 - **Public repository.** Keep names, message and window titles, email addresses
   and account details out of issues, commits and docs.
