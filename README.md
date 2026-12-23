@@ -58,7 +58,7 @@ first six workspaces are named, and these apps belong to them:
 | 03 | Music | Spotify, Music |
 | 04 | Terms | Ghostty, WezTerm, Warp, iTerm2 |
 | 05 | Editors | Zed, Antigravity |
-| 06 | Agents | Claude, Gemini, ChatGPT |
+| 06 | Agents | Claude, Claude Duet, Gemini, ChatGPT |
 
 **Assigned apps only appear on their workspace.** Any window of an assigned app
 goes to that app's workspace: a launch, a window opened in the background, or a

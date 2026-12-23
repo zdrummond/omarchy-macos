@@ -22,12 +22,13 @@ use slots `1`, `2`, and `3` when attached.
 | --- | --- |
 | L⌥ + 1–0 | Switch to workspace 1–10 on the current monitor |
 | L⌥ + Shift + 1–0 | Move focused window and follow it |
-| L⌥ + Shift + Control + 1–0 | Move focused window without following |
+| Control + Option + Shift + 1–0 | Move focused window without following |
+| Control + Option + 1–0 | Switch to workspace 1–10, even while Secure Input is on |
 | L⌥ + Tab | Next workspace |
 | L⌥ + Shift + Tab | Previous workspace |
 | L⌥ + Command + Tab | Return to the former workspace |
 
-Moving a window with L⌥ + Shift (+ Control) + 1–0, or to another monitor with
+Moving a window with L⌥ + Shift + 1–0, Control + Option + Shift + 1–0, or to another monitor with
 L⌥ + Shift + Control + Arrow, makes that workspace the window's home: an
 assigned app's window otherwise always returns to its assigned workspace.
 
@@ -114,9 +115,12 @@ placement as any other app launch.
 
 ## Diagnostics
 
-Secure Input can prevent AeroSpace and skhd from receiving global keyboard
-events. Use a terminal for this diagnostic because a shortcut may not fire
-while Secure Input is active.
+While any app holds macOS Secure Input (a focused password field, a terminal's
+Secure Keyboard Entry, or a web app that keeps it after losing focus), skhd
+receives no keys, so the L⌥ chords stop working. The Control + Option chords
+above are registered with macOS through AeroSpace and keep working: use
+Control + Option + 1–0 to switch workspaces until the holder lets go. To see
+who holds it:
 
 ```sh
 ./omarchy.sh secure-input

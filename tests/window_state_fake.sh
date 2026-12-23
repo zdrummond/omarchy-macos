@@ -109,11 +109,15 @@ export OMARCHY_WINDOW_RESTORE_GUARD="$GUARD_FILE"
 export OMARCHY_WINDOW_STARTUP_RESTORE_GUARD="$STARTUP_GUARD_FILE"
 export OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD="$PARTIAL_GUARD_FILE"
 export OMARCHY_WINDOW_DEBOUNCED_SAVER="$TMP_ROOT/missing-debounced-save"
+export OMARCHY_WINDOW_SETTLED_TOPOLOGY="$TMP_ROOT/settled-topology"
+export OMARCHY_TOPOLOGY_RESTORE_HELPER="$TMP_ROOT/topology_restore.sh"
 export OMARCHY_FAKE_MONITORS="$MONITORS_FILE"
 export OMARCHY_FAKE_WINDOWS="$WINDOWS_FILE"
 export OMARCHY_FAKE_MOVES="$MOVES_FILE"
 
 write_monitors() {
+  # Each scenario starts with no recorded topology, like a fresh login.
+  rm -f "$OMARCHY_WINDOW_SETTLED_TOPOLOGY"
   : > "$MONITORS_FILE"
   printf '%s\n' "$@" > "$MONITORS_FILE"
 }
@@ -286,6 +290,28 @@ cat > "$STATE_FILE" <<'JSON'
 JSON
 run_restore
 assert_moves "418|04"
+
+# SPEC APP-1/APP-3: Claude Duet is assigned to 06 by bundle ID, so restore
+# sends it there even when the snapshot saved it elsewhere.
+write_monitors "1|Built-in Display"
+write_windows "419|07|Claude Duet|com.anthropic.aibo.macOS|Session"
+cat > "$STATE_FILE" <<'JSON'
+{
+  "format_version": 2,
+  "saved_at": "new",
+  "windows": [],
+  "snapshots": {
+    "0:built-in:Built-in Display": {
+      "format_version": 2,
+      "saved_at": "right",
+      "topology": {"key":"0:built-in:Built-in Display","monitor_count":1,"slot_names":["Built-in Display"],"monitors":[]},
+      "windows": [{"window_id":419,"target_workspace":"04","app_name":"Claude Duet","app_bundle_id":"com.anthropic.aibo.macOS","title":"Session"}]
+    }
+  }
+}
+JSON
+run_restore
+assert_moves "419|06"
 
 write_monitors "1|Built-in Display"
 write_windows "421|02|Gmail|com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm|"
@@ -500,6 +526,63 @@ cmp -s "$STATE_FILE.before" "$STATE_FILE"
 
 run_restore
 assert_moves "801|07"
+
+# SPEC RST-1: replay stops at OMARCHY_WINDOW_RESTORE_DEADLINE even when
+# attempts remain, and reports the window that never appeared.
+write_monitors "1|Built-in Display"
+write_windows "901|07|Notes|com.apple.Notes|Scratch"
+cat > "$STATE_FILE" <<'JSON'
+{
+  "format_version": 2,
+  "saved_at": "deadline",
+  "windows": [],
+  "snapshots": {
+    "0:built-in:Built-in Display": {
+      "format_version": 2,
+      "saved_at": "deadline",
+      "topology": {"key":"0:built-in:Built-in Display","monitor_count":1,"slot_names":["Built-in Display"],"monitors":[]},
+      "windows": [
+        {"window_id":901,"target_workspace":"09","app_name":"Notes","app_bundle_id":"com.apple.Notes","title":"Scratch"},
+        {"window_id":902,"target_workspace":"05","app_name":"Preview","app_bundle_id":"com.apple.Preview","title":"Never Opens"}
+      ]
+    }
+  }
+}
+JSON
+rm -f "$PARTIAL_GUARD_FILE"
+deadline_started="$(date +%s)"
+OMARCHY_WINDOW_RESTORE_ATTEMPTS=30 OMARCHY_WINDOW_RESTORE_DELAY=1 \
+  OMARCHY_WINDOW_RESTORE_DEADLINE="$((deadline_started - 1))" run_restore
+deadline_elapsed=$(( $(date +%s) - deadline_started ))
+[[ "$deadline_elapsed" -le 3 ]] || { printf 'restore ignored its deadline (%ss)\n' "$deadline_elapsed" >&2; exit 1; }
+assert_moves "901|09"
+[[ -e "$PARTIAL_GUARD_FILE" ]] || { printf 'deadline restore did not mark itself incomplete\n' >&2; exit 1; }
+grep -q 'unmatched saved window for 05: Preview' "$LOG_FILE" || { printf 'deadline restore did not log the unmatched window\n' >&2; exit 1; }
+rm -f "$PARTIAL_GUARD_FILE"
+
+# SPEC SAV-3: after a topology change, unattended saves are skipped and start
+# the replay instead; a manual save accepts the layout.
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+printf '#!/bin/sh\ntouch "%s"\n' "$TMP_ROOT/replay-started" > "$OMARCHY_TOPOLOGY_RESTORE_HELPER"
+chmod +x "$OMARCHY_TOPOLOGY_RESTORE_HELPER"
+rm -f "$STATE_FILE"
+write_monitors "1|Built-in Display"
+write_windows "951|07|Notes|com.apple.Notes|Scratch"
+run_save auto periodic
+grep -qx '0:built-in:Built-in Display' "$OMARCHY_WINDOW_SETTLED_TOPOLOGY" || fail 'save did not record its topology'
+printf '%s\n' "1|Built-in Display" "2|Studio Display" > "$MONITORS_FILE"
+cp "$STATE_FILE" "$TMP_ROOT/before.json"
+for save_args in "auto periodic" "manual startup-incomplete-timeout"; do
+  rm -f "$TMP_ROOT/replay-started"
+  # shellcheck disable=SC2086
+  run_save $save_args
+  cmp -s "$STATE_FILE" "$TMP_ROOT/before.json" || fail "save ($save_args) stored a layout that was not replayed yet"
+  for _ in {1..30}; do [[ -e "$TMP_ROOT/replay-started" ]] && break; sleep 0.1; done
+  [[ -e "$TMP_ROOT/replay-started" ]] || fail "skipped save ($save_args) did not start the replay"
+done
+run_save manual
+grep -q 'Studio Display' "$STATE_FILE" || fail 'manual save did not accept the new topology'
+grep -q 'Studio Display' "$OMARCHY_WINDOW_SETTLED_TOPOLOGY" || fail 'manual save did not record the new topology'
 
 /usr/bin/perl -0777 -e '
   my $source = <>;

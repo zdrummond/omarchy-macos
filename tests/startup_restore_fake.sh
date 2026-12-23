@@ -42,7 +42,7 @@ case "${1:-missing}" in
   restore)
     [[ -e "$TMPDIR/omarchy_window_state_startup_restore_active" ]]
     printf 'restore\n' >> "$OMARCHY_TEST_LOG"
-    printf 'restore-attempts:%s delay:%s\n' "${OMARCHY_WINDOW_RESTORE_ATTEMPTS:-missing}" "${OMARCHY_WINDOW_RESTORE_DELAY:-missing}" >> "$OMARCHY_TEST_LOG"
+    printf 'restore-attempts:%s delay:%s deadline:%s\n' "${OMARCHY_WINDOW_RESTORE_ATTEMPTS:-missing}" "${OMARCHY_WINDOW_RESTORE_DELAY:-missing}" "${OMARCHY_WINDOW_RESTORE_DEADLINE:-none}" >> "$OMARCHY_TEST_LOG"
     if [ "${OMARCHY_FAIL_RESTORE:-0}" = "1" ]; then
       printf 'incomplete\n' > "$TMPDIR/omarchy_window_state_restore_incomplete"
     fi
@@ -93,19 +93,23 @@ export OMARCHY_TEST_LOG="$LOG_FILE"
 export OMARCHY_WINDOW_STATE_LOG="$STATE_LOG_FILE"
 export PATH="$FAKE_BIN:$PATH"
 
-"$CONFIG_DIR/startup_restore.sh"
+# SPEC RST-1: replay keeps matching late windows until the RST-6 grace
+# deadline (start + 120 s by default), capped at 300 attempts.
+OMARCHY_STARTUP_RESTORE_STARTED_AT=1000 "$CONFIG_DIR/startup_restore.sh"
 
-expected=$'status:active:guard=1:partial=0\nrepair\nrestore\nrestore-attempts:30 delay:1\nrepair-detached\nstatus:complete:guard=0:partial=0'
+expected=$'status:active:guard=1:partial=0\nrepair\nrestore\nrestore-attempts:300 delay:1 deadline:1120\nrepair-detached\nstatus:complete:guard=0:partial=0'
 actual="$(grep -v '^sketchybar:' "$LOG_FILE")"
-[[ "$actual" == "$expected" ]]
-[[ ! -e "$GUARD_FILE" ]]
+[[ "$actual" == "$expected" ]] || { printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
+[[ ! -e "$GUARD_FILE" ]] || { printf 'startup guard left behind\n' >&2; exit 1; }
 
 : > "$LOG_FILE"
 OMARCHY_FAIL_RESTORE=1 OMARCHY_STARTUP_INCOMPLETE_CLEAR_DELAY=0 "$CONFIG_DIR/startup_restore.sh"
 
-expected=$'status:active:guard=1:partial=0\nrepair\nrestore\nrestore-attempts:30 delay:1\nrepair-detached\nstatus:incomplete:guard=0:partial=1'
+# SPEC RST-1: with the grace period disabled there is no deadline, and
+# replay falls back to 30 attempts.
+expected=$'status:active:guard=1:partial=0\nrepair\nrestore\nrestore-attempts:30 delay:1 deadline:none\nrepair-detached\nstatus:incomplete:guard=0:partial=1'
 actual="$(grep -v '^sketchybar:' "$LOG_FILE")"
-[[ "$actual" == "$expected" ]]
+[[ "$actual" == "$expected" ]] || { printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 [[ ! -e "$GUARD_FILE" ]]
 [[ -e "$PARTIAL_GUARD_FILE" ]]
 

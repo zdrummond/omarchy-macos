@@ -54,7 +54,8 @@ memory transfers.
 be claimed by any Omarchy binding, so native Option-arrow text navigation,
 Option-Shift-arrow selection and terminal Meta input keep working through it.
 skhd owns the user-facing chords because AeroSpace cannot tell left from right
-Option.
+Option. The one exception is the Control+Option chords of KEY-8. They fire
+with either Option key, because no text input uses Control+Option.
 Verified by: `hotkey_alignment`.
 
 **KEY-2 Command-Tab stays native.** Omarchy MUST NOT bind `⌘+Tab`. It remains
@@ -79,8 +80,8 @@ Verified by: `hotkey_alignment`, `sketchybar_lifecycle`.
 **KEY-5 Installed key map.** The installed chords are listed in
 [SHORTCUTS.md](SHORTCUTS.md), which MUST match the generated skhd and AeroSpace
 bindings and the desktop widget (INS-6). `L⌥+Shift+<number>` MUST invoke the
-move-and-follow helper, and `L⌥+Shift+Control+<number>` the move-without-follow
-helper.
+move-and-follow helper, and `Control+Option+Shift+<number>` the move-without-follow
+helper (KEY-8).
 Verified by: `hotkey_alignment`, `goto_space`, `shortcut_widget_source`.
 
 **KEY-6 skhd key literals.** The Equal and Minus resize chords MUST be emitted
@@ -91,6 +92,23 @@ Verified by: `hotkey_alignment`.
 follow (PLC-9), MUST NOT move the pointer, so clicks land where the user aimed.
 The one exception is WS-5.
 Verified by: `space_switch_monitor` (exception only); otherwise none.
+
+**KEY-8 Workspace chords that survive Secure Input.** While any app holds macOS
+Secure Input (a focused password field, a terminal's Secure Keyboard Entry, or
+an app that keeps it after losing focus), macOS hides keystrokes from skhd's
+event tap, so the skhd chords stop working. Registered hotkeys are still
+delivered. AeroSpace therefore owns these chords, and they MUST keep working
+while another app holds Secure Input:
+- `Control+Option+<number>` switches to that workspace on the monitor under
+  the mouse, exactly as `L⌥+<number>` does (WS-2).
+- `Control+Option+Shift+<number>` moves the focused window there without
+  following (KEY-5, APP-6).
+
+skhd MUST NOT bind these chords (KEY-3). Control is required because macOS
+refuses to register Option-only and Option+Shift-only hotkeys. Native Input
+(KEY-4) disables these chords too, through AeroSpace's empty binding mode.
+Verified by: `hotkey_alignment`, `aerospace_config`; live: with another app
+holding Secure Input (`./omarchy.sh secure-input` reports on), both chords act.
 
 ## TXT — Control-arrow word navigation
 
@@ -170,7 +188,7 @@ Matching is by app-name substring unless a bundle ID is given.
 | `03` | Music | Spotify, Music |
 | `04` | Terms | Ghostty, WezTerm, Warp, iTerm2 |
 | `05` | Editors | Zed, Antigravity |
-| `06` | Agents | Claude (`com.anthropic.claudefordesktop`), Gemini (`com.google.GeminiMacOS`), ChatGPT (name, or `com.openai.chat`) |
+| `06` | Agents | Claude (`com.anthropic.claudefordesktop`), Claude Duet (`com.anthropic.aibo.macOS`), Gemini (`com.google.GeminiMacOS`), ChatGPT (name, or `com.openai.chat`) |
 
 Apple TV is unassigned and MUST NOT match Music. Every other app is
 unassigned. The table is implemented twice, in the placement shell helper and
@@ -206,7 +224,7 @@ windows are exempt (PLC-3) so dialogs stay where the user is looking.
 Verified by: `new_window_placement`.
 
 **APP-6 Explicit placement.** The move chords `L⌥+Shift+<number>`,
-`L⌥+Shift+Control+<number>` and `L⌥+Shift+Control+Arrow` record the moved
+`Control+Option+Shift+<number>` and `L⌥+Shift+Control+Arrow` record the moved
 window's ID, bundle ID and new workspace in
 `$TMPDIR/omarchy_explicit_placements`. A record names that window's home
 (APP-5) until the same window is moved again or a restore clears the records
@@ -352,7 +370,9 @@ Verified by: `window_state_saver`, `new_window_placement`, `goto_space`.
 **SAV-3 Guards.** Automatic saves MUST be skipped while a restore guard
 (manual or startup restore running) or the incomplete-restore marker (RST-6) is
 present. Automatic saves MUST NOT replace an existing snapshot with an empty
-window list.
+window list. After the display topology changes, automatic saves MUST be
+skipped until RST-8 has replayed the new topology's layout, so a drifted layout
+never replaces a good one. A save skipped for this reason starts RST-8.
 Verified by: `window_state_saver`, `window_state`; empty-list rule: none.
 
 **SAV-4 Startup pending guard.** At login the saver creates a pending startup
@@ -371,10 +391,14 @@ Verified by: `window_state`.
 
 **RST-1 Startup restore.** `startup_restore.sh` takes over the pending guard,
 waits for AeroSpace, repairs detached-monitor workspaces (REP-1), and replays
-the saved snapshot for the current topology. It retries for a bounded window
-(30 attempts, 1 s apart: `OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS`,
-`OMARCHY_STARTUP_WINDOW_RESTORE_DELAY`).
-Verified by: `startup_restore`.
+the saved snapshot for the current topology. Apps can reopen their windows
+well after AeroSpace starts, so replay keeps matching, about once a second
+(`OMARCHY_STARTUP_WINDOW_RESTORE_DELAY`), until every saved window is matched
+or the RST-6 grace period ends, whichever comes first. A window that appears
+during the grace period is restored, not left where it opened.
+`OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS` caps the attempts (default 300). If
+the grace period is disabled, replay stops after 30 attempts.
+Verified by: `startup_restore`, `window_state`.
 
 **RST-2 Matching.** Saved windows are matched to live windows by app identity
 and title first, then by app identity alone where that is unambiguous.
@@ -407,6 +431,26 @@ Verified by: `startup_restore`, `window_state`, `sketchybar_restore_status`.
 **RST-7 Manual restore.** `./omarchy.sh restore-window-state` runs the same
 replay and ownership logic on demand.
 Verified by: `window_state`.
+
+**RST-8 Monitor changes.** When a display is attached or removed, the layout
+last saved for the new topology is replayed, so windows return to where they
+were the last time those displays were connected.
+- Replay starts once the topology has been unchanged for about 3 s
+  (`OMARCHY_TOPOLOGY_SETTLE_SECONDS`). A display that drops and returns within
+  that time changes nothing. The trigger is SketchyBar's display and wake
+  events, or a save skipped by SAV-3.
+- If the new topology has no snapshot, the layout saved before the change is
+  remapped: displays are matched by name, and workspaces of detached displays
+  map to slot `0`.
+- Windows on detached slots move to slot `0`, and no window is replayed onto a
+  detached slot. APP-3, APP-4 and RST-4 then apply.
+- Non-empty workspaces are pinned to their slot's display, and the window that
+  had focus keeps it.
+- Saved windows that are no longer open are ignored. They do not set the
+  incomplete marker (RST-6).
+- Replay waits for a running restore or incomplete marker to clear.
+
+Verified by: `topology_restore`, `window_state`, `sketchybar_display_reload`.
 
 ## REP — Workspace repair
 
@@ -565,7 +609,7 @@ the requirement on purpose.
 | Requirement | Deviation | Issue |
 |---|---|---|
 | RST-6, SAV-3 | When the grace period ends with no windows open, the timeout save writes an empty snapshot and re-enables automatic saves. A slow login can lose the pre-reboot layout. | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
-| RST-1 | Windows that appear after restore's retry window are never matched to the saved snapshot, so unassigned apps reopened late at login stay where macOS puts them. (Assigned apps now go home through APP-5.) | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
+| RST-1 | Windows that appear after the grace period ends are never matched to the saved snapshot, so unassigned apps reopened very late at login stay where macOS puts them. (Assigned apps go home through APP-5.) | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
 | SAV-1 | History is count-based, so a burst of automatic saves can evict the last good snapshot within minutes. | [#4](https://github.com/zdrummond/omarchy-macos/issues/4) |
 
 Verification caveat: some fake tests use bare `[[ ]]` assertions, which do not

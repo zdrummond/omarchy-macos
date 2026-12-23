@@ -339,7 +339,8 @@ let sections = [
     Section(title: "Workspaces", color: mauve, rows: [
         Row(key: "⌥ 1-0", action: "Switch workspace"),
         Row(key: "⌥ ⇧ 1-0", action: "Move and follow"),
-        Row(key: "⌥ ⇧ ⌃ 1-0", action: "Move without follow"),
+        Row(key: "⌃ ⌥ ⇧ 1-0", action: "Move without follow"),
+        Row(key: "⌃ ⌥ 1-0", action: "Go to workspace (Secure Input)"),
         Row(key: "⌥ Tab", action: "Next workspace"),
         Row(key: "⌥ ⇧ Tab", action: "Previous workspace"),
         Row(key: "⌥ ⌘ Tab", action: "Former workspace"),
@@ -1245,11 +1246,24 @@ workspace_force_assignment_toml() {
   done
 }
 
+# SPEC KEY-8: registered hotkeys still fire while another app holds macOS
+# Secure Input, unlike skhd's event tap. AeroSpace owns these Control+Option
+# workspace chords so switching keeps working then. macOS refuses Option-only
+# registered hotkeys, hence Control.
+secure_input_workspace_bindings_toml() {
+  local key
+  for key in 1 2 3 4 5 6 7 8 9 0; do
+    printf "ctrl-alt-%s = 'exec-and-forget ~/.config/aerospace/goto_space.sh %s'\n" "$key" "$key"
+    printf "ctrl-alt-shift-%s = 'exec-and-forget ~/.config/aerospace/goto_space.sh %s --move'\n" "$key" "$key"
+  done
+}
+
 write_aerospace_config() {
   info "Writing Aerospace config..."
 
-  local workspace_force_assignments
+  local workspace_force_assignments secure_input_workspace_bindings
   workspace_force_assignments=$(workspace_force_assignment_toml)
+  secure_input_workspace_bindings=$(secure_input_workspace_bindings_toml)
 
   cat > "$AEROSPACE_CFG" << AEROSPACE_EOF
 # =============================================================================
@@ -1288,11 +1302,14 @@ outer.top        = 8    # SketchyBar floats on demand, no reserved space needed
 outer.right      = 8
 
 # ── Hotkey modes ──────────────────────────────────────────────────────────
-# skhd owns all user-facing global bindings so left and right Option can be
+# skhd owns the left-Option bindings so left and right Option can be
 # distinguished and terminal apps can receive native Option/Meta input.
-# AeroSpace remains the command engine. Native Input mode is intentionally
-# empty and is selected by ~/.config/aerospace/native_input_mode.sh.
+# AeroSpace remains the command engine. Its own bindings are only the
+# Control+Option workspace chords (SPEC KEY-8), which still fire while another
+# app holds macOS Secure Input. Native Input mode is intentionally empty and is
+# selected by ~/.config/aerospace/native_input_mode.sh.
 [mode.main.binding]
+${secure_input_workspace_bindings}
 
 [mode.native_input.binding]
 
@@ -1654,6 +1671,19 @@ omarchy_repair_detached_monitor_workspaces() {
   done <<< "$rows"
 }
 
+# SPEC RST-8: put every non-empty workspace on the display its slot names. The
+# generated force-assignment table can predate the attached displays.
+omarchy_pin_workspaces_to_slots() {
+  local rows workspace monitor_id target_id
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{workspace}|%{monitor-id}' 2>/dev/null | sort -u) || return 1
+  while IFS='|' read -r workspace monitor_id; do
+    [[ "$workspace" =~ ^[0-9][0-9]$ ]] || continue
+    target_id=$(omarchy_monitor_id_for_slot "${workspace:0:1}") || continue
+    [ "$target_id" != "$monitor_id" ] || continue
+    "$OMARCHY_AEROSPACE_BIN" move-workspace-to-monitor --workspace "$workspace" "$target_id" >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
 omarchy_assigned_workspace_for_app() {
   local app_name="$1"
   local bundle_id="$2"
@@ -1668,7 +1698,7 @@ omarchy_assigned_workspace_for_app() {
   esac
 
   case "$bundle_id" in
-    com.anthropic.claudefordesktop|com.google.GeminiMacOS|com.openai.chat)
+    com.anthropic.claudefordesktop|com.anthropic.aibo.macOS|com.google.GeminiMacOS|com.openai.chat)
       printf '06\n'
       return 0
       ;;
@@ -2520,16 +2550,131 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# SPEC RST-1: apps can reopen their windows long after AeroSpace starts, so
+# replay keeps matching until the RST-6 grace deadline rather than stopping
+# early and leaving late windows wherever they open.
+RESTORE_DEADLINE=""
+RESTORE_ATTEMPTS_DEFAULT=30
+if [[ "$INCOMPLETE_CLEAR_DELAY" =~ ^[0-9]+$ ]] && [ "$INCOMPLETE_CLEAR_DELAY" -gt 0 ] && \
+  [[ "$STARTED_AT" =~ ^[0-9]+$ ]]; then
+  RESTORE_DEADLINE=$((STARTED_AT + INCOMPLETE_CLEAR_DELAY))
+  RESTORE_ATTEMPTS_DEFAULT=300
+fi
+
 printf '%s\n' "$$" > "$STARTUP_RESTORE_GUARD"
 restore_status active
 "$HOME/.config/aerospace/repair_spaces.sh" || true
-OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS:-30}" \
+OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS:-$RESTORE_ATTEMPTS_DEFAULT}" \
 OMARCHY_WINDOW_RESTORE_DELAY="${OMARCHY_STARTUP_WINDOW_RESTORE_DELAY:-1}" \
+OMARCHY_WINDOW_RESTORE_DEADLINE="$RESTORE_DEADLINE" \
   "$HOME/.config/aerospace/window_state.sh" restore || RESTORE_RESULT="incomplete"
 "$HOME/.config/aerospace/repair_spaces.sh" --detached-only || true
 STARTUP_RESTORE_EOF
 
   chmod +x "$AEROSPACE_DIR/startup_restore.sh"
+
+  cat > "$AEROSPACE_DIR/topology_restore.sh" << 'TOPOLOGY_RESTORE_EOF'
+#!/usr/bin/env bash
+# SPEC RST-8: replay the saved layout after a display is attached or removed.
+# Runs on every display or wake event and exits when nothing changed.
+set -euo pipefail
+
+source "$HOME/.config/aerospace/omarchy_space_state.sh"
+
+TMP_ROOT="${TMPDIR:-/tmp}"
+STARTUP_RESTORE_GUARD="${OMARCHY_WINDOW_STARTUP_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_startup_restore_active}"
+RESTORE_GUARD="${OMARCHY_WINDOW_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_restore_active}"
+PARTIAL_RESTORE_GUARD="${OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_restore_incomplete}"
+LOCK_DIR="$TMP_ROOT/omarchy_topology_restore.lock"
+LOG_FILE="${OMARCHY_WINDOW_STATE_LOG:-/tmp/omarchy_window_state.log}"
+WINDOW_STATE_HELPER="$HOME/.config/aerospace/window_state.sh"
+SETTLE_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_SECONDS:-3}"
+SETTLE_MAX_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_MAX_SECONDS:-60}"
+GUARD_WAIT_SECONDS="${OMARCHY_TOPOLOGY_GUARD_WAIT_SECONDS:-180}"
+
+log_msg() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >> "$LOG_FILE"
+}
+
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [ -z "$owner" ]; then
+    # The owner may not have written its pid yet.
+    sleep 1
+    owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    exit 0
+  fi
+  rm -rf "$LOCK_DIR"
+  mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+printf '%s\n' "$$" > "$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR"' EXIT
+
+# Print the display topology once it has held still for SETTLE_SECONDS.
+settled_key() {
+  local key previous="" stable=0 waited=0
+  while [ "$waited" -le "$SETTLE_MAX_SECONDS" ]; do
+    key="$("$WINDOW_STATE_HELPER" topology 2>/dev/null || true)"
+    if [ -n "$key" ] && [ "$key" != "unknown" ] && [ "$key" = "$previous" ]; then
+      stable=$((stable + 1))
+    else
+      stable=0
+    fi
+    if [ "$stable" -ge "$SETTLE_SECONDS" ] && [ -n "$key" ] && [ "$key" != "unknown" ]; then
+      printf '%s\n' "$key"
+      return 0
+    fi
+    previous="$key"
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+guards_clear() {
+  local waited=0
+  while [ -e "$STARTUP_RESTORE_GUARD" ] || [ -e "$RESTORE_GUARD" ] || [ -e "$PARTIAL_RESTORE_GUARD" ]; do
+    [ "$waited" -lt "$GUARD_WAIT_SECONDS" ] || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# Displays can change again while a replay runs, so check once more after each.
+for _ in 1 2 3; do
+  current="$(settled_key)" || { log_msg "display topology did not settle; layout replay deferred"; exit 0; }
+  previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
+  # Nothing recorded yet: the next save records it.
+  [ -n "$previous" ] && [ "$previous" != "$current" ] || exit 0
+  if ! guards_clear; then
+    log_msg "restore still active; layout replay for changed displays deferred"
+    exit 0
+  fi
+  # A restore that was running may already have handled this topology.
+  previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
+  [ "$previous" != "$current" ] || exit 0
+
+  log_msg "display topology changed from $previous to $current; replaying layout"
+  focused="$("$OMARCHY_AEROSPACE_BIN" list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)"
+  omarchy_repair_detached_monitor_workspaces || true
+  if ! OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_TOPOLOGY_RESTORE_ATTEMPTS:-2}" OMARCHY_WINDOW_RESTORE_DELAY=1 \
+    "$WINDOW_STATE_HELPER" restore-topology >/dev/null 2>&1; then
+    log_msg "layout replay failed; it will be retried"
+    exit 0
+  fi
+  omarchy_repair_app_assigned_workspaces || true
+  omarchy_pin_workspaces_to_slots || true
+  if [[ "$focused" =~ ^[0-9]+$ ]]; then
+    "$OMARCHY_AEROSPACE_BIN" focus --window-id "$focused" >/dev/null 2>&1 || true
+  fi
+  "$HOME/.config/aerospace/window_state_debounced_save.sh" topology-restored >/dev/null 2>&1 || true
+  log_msg "layout replayed for $current"
+done
+TOPOLOGY_RESTORE_EOF
+
+  chmod +x "$AEROSPACE_DIR/topology_restore.sh"
   success "space state helper written to $AEROSPACE_DIR/omarchy_space_state.sh"
 }
 
@@ -2556,6 +2701,10 @@ my $state_file = $ENV{OMARCHY_WINDOW_STATE_FILE} || "$home/.config/aerospace/oma
 my $log_file = $ENV{OMARCHY_WINDOW_STATE_LOG} || "/tmp/omarchy_window_state.log";
 my $restore_attempts = $ENV{OMARCHY_WINDOW_RESTORE_ATTEMPTS} || 120;
 my $restore_delay = $ENV{OMARCHY_WINDOW_RESTORE_DELAY} || 2;
+# SPEC RST-1: optional epoch-seconds deadline after which replay stops even
+# when attempts remain (startup restore passes the RST-6 grace deadline).
+my $restore_deadline = $ENV{OMARCHY_WINDOW_RESTORE_DEADLINE} || 0;
+$restore_deadline = 0 unless $restore_deadline =~ /^\d+$/;
 my $save_wait_attempts = $ENV{OMARCHY_WINDOW_SAVE_WAIT_ATTEMPTS} || 60;
 my $skip_empty_save = $ENV{OMARCHY_WINDOW_SKIP_EMPTY_SAVE} || 0;
 my $tmp_dir = $ENV{TMPDIR} || "/tmp";
@@ -2563,6 +2712,10 @@ my $explicit_placements = $ENV{OMARCHY_EXPLICIT_PLACEMENTS} || "$tmp_dir/omarchy
 my $restore_guard = $ENV{OMARCHY_WINDOW_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_active";
 my $startup_restore_guard = $ENV{OMARCHY_WINDOW_STARTUP_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_startup_restore_active";
 my $partial_restore_guard = $ENV{OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_incomplete";
+# SPEC SAV-3, RST-8: key of the topology whose layout was last replayed or
+# saved. While it differs from the attached displays, automatic saves wait.
+my $settled_topology_file = $ENV{OMARCHY_WINDOW_SETTLED_TOPOLOGY} || "$tmp_dir/omarchy_window_settled_topology";
+my $topology_restore = $ENV{OMARCHY_TOPOLOGY_RESTORE_HELPER} || "$home/.config/aerospace/topology_restore.sh";
 my $debounced_saver = $ENV{OMARCHY_WINDOW_DEBOUNCED_SAVER} || "$home/.config/aerospace/window_state_debounced_save.sh";
 my $history_limit = $ENV{OMARCHY_WINDOW_STATE_HISTORY_LIMIT} || 5;
 my $sep = "\x1f";
@@ -2734,6 +2887,7 @@ sub assigned_workspace {
     return "04" if $app =~ /Ghostty|WezTerm|Warp|iTerm2/i;
     return "05" if $app =~ /Zed|Antigravity/i;
     return "06" if $bundle eq "com.anthropic.claudefordesktop";
+    return "06" if $bundle eq "com.anthropic.aibo.macOS";
     return "06" if $bundle eq "com.google.GeminiMacOS";
     return "06" if $bundle eq "com.openai.chat";
     return "06" if $app =~ /ChatGPT/i;
@@ -2775,6 +2929,22 @@ sub write_state {
     rename $tmp, $state_file or die "Could not replace $state_file: $!\n";
 }
 
+sub settled_topology {
+    open my $fh, "<:encoding(UTF-8)", $settled_topology_file or return "";
+    my $key = <$fh> // "";
+    close $fh;
+    chomp $key;
+    return $key;
+}
+
+sub settle_topology {
+    my ($key) = @_;
+    return if !length($key || "") || $key eq "unknown";
+    open my $fh, ">:encoding(UTF-8)", $settled_topology_file or return;
+    print {$fh} "$key\n";
+    close $fh;
+}
+
 sub save_state {
     my ($mode, $reason) = @_;
     $mode ||= "manual";
@@ -2790,7 +2960,19 @@ sub save_state {
     unlink $partial_restore_guard if $mode ne "auto";
     wait_for_aerospace($save_wait_attempts) or die "AeroSpace is not reachable; cannot save window state\n";
     my $topology = current_topology();
+    my $settled = settled_topology();
+    # The startup timeout save is not a user decision, so it waits as well.
+    my $unattended = $mode eq "auto" || $reason eq "startup-incomplete-timeout";
+    if ($unattended && length($settled) && $settled ne $topology->{key}) {
+        say_and_log("Display topology changed; skipped window state save until its layout is replayed ($mode: $reason)");
+        system("/bin/sh", "-c", q{(trap '' HUP; exec "$0") </dev/null >/dev/null 2>&1 &}, $topology_restore) if -x $topology_restore;
+        return 0;
+    }
     my @windows = prepare_windows_for_save(current_windows(1));
+    if ($unattended && current_topology()->{key} ne $topology->{key}) {
+        say_and_log("Display topology changed during save; skipped ($mode: $reason)");
+        return 0;
+    }
     if ($skip_empty_save && !@windows && -f $state_file) {
         say_and_log("No windows found; leaving existing window state at $state_file");
         return 0;
@@ -2831,6 +3013,7 @@ sub save_state {
         snapshots => $snapshots,
     };
     write_state($state);
+    settle_topology($key);
 
     say_and_log("Saved " . scalar(@windows) . " windows for topology $key to $state_file ($mode: $reason)");
 }
@@ -2884,6 +3067,9 @@ sub target_workspace {
         $target = remap_workspace($base, $snapshot->{topology}, $current_topology);
     }
     $target = "0$target" if $target =~ /^[0-9]$/;
+    # SPEC RST-8: a snapshot can hold workspaces of a display that was already
+    # detached when it was saved.
+    $target = target_workspace_v1($target, monitor_count($current_topology));
     return "08" if $target eq "02" || $target eq "2";
     return $target;
 }
@@ -2968,13 +3154,22 @@ sub topology_score {
 }
 
 sub selected_snapshot {
-    my ($state, $current_topology) = @_;
+    my ($state, $current_topology, $previous_key) = @_;
     if (($state->{format_version} || 1) == 2 && ref($state->{snapshots}) eq "HASH") {
         my $key = $current_topology->{key};
         if (ref($state->{snapshots}{$key}) eq "HASH" && ref($state->{snapshots}{$key}{windows}) eq "ARRAY") {
             my %snapshot = %{$state->{snapshots}{$key}};
             $snapshot{format_version} = 2;
             return (\%snapshot, 1, "exact topology");
+        }
+
+        # SPEC RST-8: with no layout for these displays, start from the one in
+        # use just before the change rather than an old look-alike topology.
+        if (length($previous_key || "") && ref($state->{snapshots}{$previous_key}) eq "HASH"
+            && ref($state->{snapshots}{$previous_key}{windows}) eq "ARRAY") {
+            my %snapshot = %{$state->{snapshots}{$previous_key}};
+            $snapshot{format_version} = 2;
+            return (\%snapshot, 0, "previous topology $previous_key");
         }
 
         my ($best_key, $best_score);
@@ -3007,7 +3202,10 @@ sub schedule_post_restore_save {
     return 0;
 }
 
+my $replayed_topology = "";
+
 sub restore_state_inner {
+    my ($topology_change) = @_;
     unless (-f $state_file) {
         say_and_log("No saved window state at $state_file; skipping exact restore");
         return 1;
@@ -3015,10 +3213,20 @@ sub restore_state_inner {
     wait_for_aerospace(60) or die "AeroSpace is not reachable; cannot restore window state\n";
 
     my $state = read_state();
+    if ($topology_change && !$state) {
+        log_msg("could not parse $state_file; no layout to replay");
+        return 1;
+    }
     die "Could not parse $state_file\n" unless $state;
 
     my $current_topology = current_topology();
-    my ($snapshot, $exact_topology, $selection_reason) = selected_snapshot($state, $current_topology);
+    $replayed_topology = $current_topology->{key};
+    my ($snapshot, $exact_topology, $selection_reason) =
+        selected_snapshot($state, $current_topology, $topology_change ? settled_topology() : "");
+    if ($topology_change && !$snapshot) {
+        log_msg("no saved layout to replay");
+        return 1;
+    }
     die "No usable window snapshot in $state_file\n" unless $snapshot && ref($snapshot->{windows}) eq "ARRAY";
 
     my @saved = @{$snapshot->{windows}};
@@ -3101,6 +3309,7 @@ sub restore_state_inner {
         }
 
         last if $attempt == $restore_attempts;
+        last if $restore_deadline && time() >= $restore_deadline;
         sleep $restore_delay;
     }
 
@@ -3117,18 +3326,23 @@ sub restore_state_inner {
 }
 
 sub restore_state {
+    my ($topology_change) = @_;
     make_path(state_dir());
     if (open my $fh, ">", $restore_guard) {
         print {$fh} timestamp() . "\n";
         close $fh;
     }
-    my $complete = eval { restore_state_inner() };
+    my $complete = eval { restore_state_inner($topology_change) };
     my $err = $@;
+    # Displays that changed again during the replay still need their own.
+    settle_topology($replayed_topology || current_topology()->{key}) unless $err;
     unlink $restore_guard;
     # SPEC APP-3: restore returns assigned apps to their assigned workspaces,
     # so explicit placements from before it no longer apply.
     unlink $explicit_placements;
     die $err if $err;
+    # SPEC RST-8: windows closed since that snapshot are not coming back.
+    return 0 if $topology_change;
     if ($complete) {
         unlink $partial_restore_guard;
     } else {
@@ -3166,10 +3380,16 @@ if ($command eq "save") {
     save_state($mode, $reason);
 } elsif ($command eq "restore") {
     restore_state();
+} elsif ($command eq "restore-topology") {
+    restore_state(1);
+} elsif ($command eq "topology") {
+    print current_topology()->{key} . "\n";
+} elsif ($command eq "settled-topology") {
+    print settled_topology() . "\n";
 } elsif ($command eq "status") {
     status_state();
 } else {
-    die "usage: window_state.sh save|restore|status\n";
+    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|status\n";
 }
 WINDOW_STATE_PERL_EOF
 
@@ -4615,7 +4835,6 @@ SKHD_EOF
   for key in 1 2 3 4 5 6 7 8 9 0; do
     write_binding "lalt - $key" "$HOME/.config/aerospace/goto_space.sh $key"
     write_binding "lalt + shift - $key" "$HOME/.config/aerospace/goto_space.sh $key --move-follow"
-    write_binding "lalt + shift + ctrl - $key" "$HOME/.config/aerospace/goto_space.sh $key --move"
   done
 
   write_binding 'lalt - tab' '$HOME/.config/aerospace/workspace_cycle.sh next'
@@ -5284,6 +5503,14 @@ wait_for_config_build() {
   done
   [ ! -d "$CONFIG_LOCK_DIR" ]
 }
+
+# SPEC RST-8: the layout replay settles and deduplicates on its own, so it runs
+# for every event, including those the bar reload below throttles.
+TOPOLOGY_RESTORE_HELPER="$HOME/.config/aerospace/topology_restore.sh"
+if [ -x "$TOPOLOGY_RESTORE_HELPER" ]; then
+  # Not nohup: on macOS it fails without a console, as under launchd.
+  (trap '' HUP; exec "$TOPOLOGY_RESTORE_HELPER") </dev/null >/dev/null 2>&1 &
+fi
 
 current_signature="$(topology_signature)"
 [ -n "$current_signature" ] || exit 0

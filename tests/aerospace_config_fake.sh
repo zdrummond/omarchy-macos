@@ -12,8 +12,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   die "missing skhd move-and-follow generation\n"
     unless $source =~ /write_binding "lalt \+ shift - \$key" "\$HOME\/\.config\/aerospace\/goto_space\.sh \$key --move-follow"/;
 
-  die "missing skhd no-follow generation\n"
-    unless $source =~ /write_binding "lalt \+ shift \+ ctrl - \$key" "\$HOME\/\.config\/aerospace\/goto_space\.sh \$key --move"/;
+  # SPEC KEY-5/KEY-8: move-without-follow is an AeroSpace Control+Option chord
+  # so it survives Secure Input; skhd no longer generates it.
+  die "skhd must not generate the no-follow number chord\n"
+    if $source =~ /write_binding "lalt \+ shift \+ ctrl - \$key"/;
+  die "missing AeroSpace no-follow generation\n"
+    unless $source =~ /printf "ctrl-alt-shift-%s = \x27exec-and-forget ~\/\.config\/aerospace\/goto_space\.sh %s --move\x27\\n" "\$key" "\$key"/;
 
   # App assignments live in one shell table used by new-window placement.
   my @assignments = (
@@ -31,7 +35,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
       unless $source =~ /$quoted\) printf '\''$workspace\\n'\''; return 0 ;;/;
   }
   die "missing bundle assignments for agent apps\n"
-    unless $source =~ /com\.anthropic\.claudefordesktop\|com\.google\.GeminiMacOS\|com\.openai\.chat\)\n\s*printf '\''06\\n'\''/;
+    unless $source =~ /com\.anthropic\.claudefordesktop\|com\.anthropic\.aibo\.macOS\|com\.google\.GeminiMacOS\|com\.openai\.chat\)\n\s*printf '\''06\\n'\''/;
 
   die "per-app window-detected rules must not run their own placement\n"
     if $source =~ /run = '\''exec-and-forget [^'\'']*(?:assigned_window_rehome|unassigned_window_rehome)/ ||

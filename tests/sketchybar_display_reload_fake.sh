@@ -68,6 +68,14 @@ printf '%s\n' "${1:-missing}" >> "$OMARCHY_FAKE_RESTORE_STATUS_LOG"
 EOF
 chmod +x "$HOME/.config/sketchybar/plugins/restore_status.sh"
 
+# SPEC RST-8: every display event starts the layout replay, even when the bar
+# reload is not needed or is throttled.
+TOPOLOGY_RESTORE_LOG="$TMP_ROOT/topology_restore.log"
+: > "$TOPOLOGY_RESTORE_LOG"
+mkdir -p "$HOME/.config/aerospace"
+printf '#!/usr/bin/env bash\nprintf "run\\n" >> "%s"\n' "$TOPOLOGY_RESTORE_LOG" > "$HOME/.config/aerospace/topology_restore.sh"
+chmod +x "$HOME/.config/aerospace/topology_restore.sh"
+
 run_plugin() {
   OMARCHY_WINDOW_STATE_LOG="$LOG_FILE" \
   OMARCHY_FAKE_SKETCHYBAR_LOG="$SKETCHYBAR_LOG" \
@@ -130,5 +138,8 @@ rm -rf "$TMPDIR/omarchy_sketchybar_config.lock"
 OMARCHY_SKETCHYBAR_DISPLAY_RELOAD_INTERVAL=0 run_plugin
 retried_count="$(grep -c -- '--reload' "$SKETCHYBAR_LOG" || true)"
 [[ "$retried_count" = "3" ]]
+
+replay_count="$(grep -c '^run$' "$TOPOLOGY_RESTORE_LOG" || true)"
+[[ "$replay_count" = "5" ]] || { printf 'expected 5 layout replay starts, got %s\n' "$replay_count" >&2; exit 1; }
 
 printf 'sketchybar_display_reload_fake.sh: all checks passed\n'

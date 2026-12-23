@@ -60,9 +60,14 @@ if grep -Fq 'lalt - k : ' "$SKHD_GENERATED"; then
 fi
 
 for key in 1 2 3 4 5 6 7 8 9 0; do
-  grep -Fq "lalt - $key : " "$SKHD_GENERATED"
-  grep -Fq "lalt + shift - $key : " "$SKHD_GENERATED"
-  grep -Fq "lalt + shift + ctrl - $key : " "$SKHD_GENERATED"
+  grep -Fq "lalt - $key : " "$SKHD_GENERATED" || { printf 'missing lalt - %s\n' "$key" >&2; exit 1; }
+  grep -Fq "lalt + shift - $key : " "$SKHD_GENERATED" || { printf 'missing lalt + shift - %s\n' "$key" >&2; exit 1; }
+  # SPEC KEY-3/KEY-8: AeroSpace owns the Control+Option number chords so they
+  # survive Secure Input; skhd must not also bind them.
+  if grep -Eq "^(l?alt \+ (shift \+ )?ctrl|ctrl \+ (shift \+ )?l?alt|l?alt \+ ctrl \+ shift) - $key : " "$SKHD_GENERATED"; then
+    printf 'skhd still binds a Control+Option chord for %s\n' "$key" >&2
+    exit 1
+  fi
 done
 
 grep -Fqx 'fn - escape ; native_input' "$SKHD_GENERATED"
@@ -120,6 +125,26 @@ EOF
 chmod +x "$FAKE_BIN"/* "$HOME/.config/sketchybar/plugins/hide_bar.sh"
 export PATH="$FAKE_BIN:$PATH"
 export OMARCHY_TEST_CALLS="$CALLS"
+
+# SPEC KEY-8: AeroSpace's main binding mode owns Control+Option+<number>
+# (switch, WS-2 helper) and Control+Option+Shift+<number> (move without
+# follow). Registered hotkeys still fire while another app holds Secure Input.
+# Native Input's binding mode stays empty (KEY-4).
+write_aerospace_config >/dev/null
+AEROSPACE_GENERATED="$HOME/.aerospace.toml"
+main_bindings="$(awk '/^\[mode\.main\.binding\]$/{on=1; next} /^\[/{on=0} on && NF && !/^#/' "$AEROSPACE_GENERATED")"
+native_bindings="$(awk '/^\[mode\.native_input\.binding\]$/{on=1; next} /^\[/{on=0} on && NF && !/^#/' "$AEROSPACE_GENERATED")"
+expected_bindings=""
+for key in 1 2 3 4 5 6 7 8 9 0; do
+  expected_bindings+="ctrl-alt-$key = 'exec-and-forget ~/.config/aerospace/goto_space.sh $key'"$'\n'
+  expected_bindings+="ctrl-alt-shift-$key = 'exec-and-forget ~/.config/aerospace/goto_space.sh $key --move'"$'\n'
+done
+expected_bindings="${expected_bindings%$'\n'}"
+[[ "$main_bindings" == "$expected_bindings" ]] || {
+  printf 'unexpected AeroSpace main bindings:\n%s\nexpected:\n%s\n' "$main_bindings" "$expected_bindings" >&2
+  exit 1
+}
+[[ -z "$native_bindings" ]] || { printf 'Native Input binding mode must stay empty:\n%s\n' "$native_bindings" >&2; exit 1; }
 
 # Control-arrow setup disables only the four native Space shortcuts and revert
 # restores their original enabled flags.

@@ -45,6 +45,12 @@ repairs workspaces, replays the snapshot with bounded retries, applies
 ownership, and either clears the guard or sets the incomplete marker with a
 grace-period worker.
 
+**Monitor change** (RST-8, SAV-3): SketchyBar display or wake event →
+`display_reload.sh` starts `topology_restore.sh` → waits for the topology to
+settle → moves windows off detached slots, replays that topology's snapshot,
+applies ownership, pins workspaces, restores focus → saves. Until then automatic
+saves are skipped, and each skipped save starts the same replay.
+
 **Workspace switch** (WS): skhd → `goto_space.sh <key> [--move|--move-follow]`
 → resolves the monitor under the mouse → focuses the monitor, pins the
 workspace, activates it → `workspace_change_log.sh` records the transition
@@ -71,7 +77,7 @@ record the moved window's new workspace as its explicit placement (APP-6).
 | Path | Contents |
 |---|---|
 | `~/.aerospace.toml` | AeroSpace config: gaps, normalization, bindings, callbacks, monitor assignments |
-| `~/.config/aerospace/` | Helpers (`goto_space.sh`, `new_window_placement.sh`, `startup_restore.sh`, `window_state.pl`/`.sh`, saver, repair, responsive layout, Native Input, diagnostics), Swift sources and compiled helpers (`monitor_frame`, `window_onscreen`, `window_picker`, `shortcut_image`), and the saved state `omarchy_window_state.json` |
+| `~/.config/aerospace/` | Helpers (`goto_space.sh`, `new_window_placement.sh`, `startup_restore.sh`, `topology_restore.sh`, `window_state.pl`/`.sh`, saver, repair, responsive layout, Native Input, diagnostics), Swift sources and compiled helpers (`monitor_frame`, `window_onscreen`, `window_picker`, `shortcut_image`), and the saved state `omarchy_window_state.json` |
 | `~/.config/skhd/skhdrc` | Global chords |
 | `~/.config/sketchybar/` | `sketchybarrc`, `colors.sh`, `items/`, `plugins/`, `space_aliases` |
 | `~/.config/borders/` | Only with `OMARCHY_ENABLE_BORDERS=1` |

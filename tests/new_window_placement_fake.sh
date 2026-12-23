@@ -293,6 +293,14 @@ grep -Fq 'assigned window moved home without follow window=2970 from=09 to=02' "
 [[ "$(cat "$FOCUSED_FILE")" == '2636|09|Google Chrome|com.google.Chrome|Search' ]] || fail
 [[ ! -e "$LAUNCH_STATE" ]] || fail
 
+# APP-1/APP-5: Claude Duet belongs to Agents (06) by bundle ID; a background
+# Duet window goes home without follow.
+windows '64|04|Claude Duet|com.anthropic.aibo.macOS|Session'
+focus_row '2636|04|Google Chrome|com.google.Chrome|Search'
+run_case 64
+expect $'move:64:06\nsave:assigned-home-06\nresponsive:assigned-home-06:64'
+[[ "$(cat "$FOCUSED_FILE")" == '2636|04|Google Chrome|com.google.Chrome|Search' ]] || fail
+
 # APP-5: the 11/27 iTerm incident. An existing window re-detected on the
 # focused workspace after its app was hidden goes home without follow.
 windows '705|00|Google Chrome|com.google.Chrome|' '112|00|iTerm2|com.googlecode.iterm2|Shell'
