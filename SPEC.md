@@ -373,6 +373,8 @@ present. Automatic saves MUST NOT replace an existing snapshot with an empty
 window list. After the display topology changes, automatic saves MUST be
 skipped until RST-8 has replayed the new topology's layout, so a drifted layout
 never replaces a good one. A save skipped for this reason starts RST-8.
+Automatic saves MUST also be skipped while the screen is locked or a display
+reports no name (asleep), because most windows are missing from the list then.
 Verified by: `window_state_saver`, `window_state`; empty-list rule: none.
 
 **SAV-4 Startup pending guard.** At login the saver creates a pending startup
@@ -444,8 +446,13 @@ were the last time those displays were connected.
   map to slot `0`.
 - Windows on detached slots move to slot `0`, and no window is replayed onto a
   detached slot. APP-3, APP-4 and RST-4 then apply.
-- Non-empty workspaces are pinned to their slot's display, and the window that
-  had focus keeps it.
+- Non-empty workspaces are pinned to their slot's display.
+- Replay MUST NOT steal focus. It runs no focus-changing command, with one
+  exception: if it moved the focused window, or the focused workspace belongs to
+  a detached display, the view follows. Even then it does nothing if the user
+  has switched workspace since the replay started.
+- Replay waits while the screen is locked, and ignores displays that report no
+  name (asleep), because AeroSpace cannot see most windows then.
 - Saved windows that are no longer open are ignored. They do not set the
   incomplete marker (RST-6).
 - Replay waits for a running restore or incomplete marker to clear.

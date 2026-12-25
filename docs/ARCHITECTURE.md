@@ -48,7 +48,7 @@ grace-period worker.
 **Monitor change** (RST-8, SAV-3): SketchyBar display or wake event →
 `display_reload.sh` starts `topology_restore.sh` → waits for the topology to
 settle → moves windows off detached slots, replays that topology's snapshot,
-applies ownership, pins workspaces, restores focus → saves. Until then automatic
+applies ownership, pins workspaces, without taking focus → saves. Until then automatic
 saves are skipped, and each skipped save starts the same replay.
 
 **Workspace switch** (WS): skhd → `goto_space.sh <key> [--move|--move-follow]`

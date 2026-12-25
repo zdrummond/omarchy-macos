@@ -111,6 +111,7 @@ export OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD="$PARTIAL_GUARD_FILE"
 export OMARCHY_WINDOW_DEBOUNCED_SAVER="$TMP_ROOT/missing-debounced-save"
 export OMARCHY_WINDOW_SETTLED_TOPOLOGY="$TMP_ROOT/settled-topology"
 export OMARCHY_TOPOLOGY_RESTORE_HELPER="$TMP_ROOT/topology_restore.sh"
+export OMARCHY_IOREG_BIN=/usr/bin/false
 export OMARCHY_FAKE_MONITORS="$MONITORS_FILE"
 export OMARCHY_FAKE_WINDOWS="$WINDOWS_FILE"
 export OMARCHY_FAKE_MOVES="$MOVES_FILE"
@@ -580,6 +581,19 @@ for save_args in "auto periodic" "manual startup-incomplete-timeout"; do
   for _ in {1..30}; do [[ -e "$TMP_ROOT/replay-started" ]] && break; sleep 0.1; done
   [[ -e "$TMP_ROOT/replay-started" ]] || fail "skipped save ($save_args) did not start the replay"
 done
+# SPEC SAV-3: no unattended save while the screen is locked or a display is
+# asleep; AeroSpace lists only a few windows then.
+printf '%s\n' "1|Built-in Display" > "$MONITORS_FILE"
+write_windows "952|09|Notes|com.apple.Notes|Other"
+printf '#!/bin/sh\necho "<key>CGSSessionScreenIsLocked</key>"; echo "<true/>"\n' > "$TMP_ROOT/ioreg-locked"
+chmod +x "$TMP_ROOT/ioreg-locked"
+OMARCHY_IOREG_BIN="$TMP_ROOT/ioreg-locked" run_save auto periodic
+cmp -s "$STATE_FILE" "$TMP_ROOT/before.json" || fail 'saved while the screen was locked'
+printf '1|\n' > "$MONITORS_FILE"
+run_save auto periodic
+cmp -s "$STATE_FILE" "$TMP_ROOT/before.json" || fail 'saved while the display was asleep'
+printf '%s\n' "1|Built-in Display" "2|Studio Display" > "$MONITORS_FILE"
+
 run_save manual
 grep -q 'Studio Display' "$STATE_FILE" || fail 'manual save did not accept the new topology'
 grep -q 'Studio Display' "$OMARCHY_WINDOW_SETTLED_TOPOLOGY" || fail 'manual save did not record the new topology'

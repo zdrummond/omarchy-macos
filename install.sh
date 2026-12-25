@@ -1671,15 +1671,42 @@ omarchy_repair_detached_monitor_workspaces() {
   done <<< "$rows"
 }
 
+# SPEC RST-8: move windows off detached slots and legacy single-digit
+# workspaces. Unlike omarchy_repair_detached_monitor_workspaces, this never
+# changes the focused monitor or workspace.
+omarchy_move_windows_to_attached_slots() {
+  local rows count window_id workspace monitor_id slot target
+  count=$(omarchy_attached_monitor_count) || return 1
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}|%{monitor-id}' 2>/dev/null) || return 1
+  while IFS='|' read -r window_id workspace monitor_id; do
+    [[ "$window_id" =~ ^[0-9]+$ ]] || continue
+    if [[ "$workspace" =~ ^[0-9]$ ]]; then
+      slot=$(omarchy_slot_for_monitor_id "$monitor_id" 2>/dev/null || printf '0')
+      target="${slot}${workspace}"
+    elif [[ "$workspace" =~ ^[0-9][0-9]$ ]] && [ "${workspace:0:1}" -ge "$count" ]; then
+      target="0${workspace:1:1}"
+    else
+      continue
+    fi
+    "$OMARCHY_AEROSPACE_BIN" move-node-to-workspace --window-id "$window_id" "$target" >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
 # SPEC RST-8: put every non-empty workspace on the display its slot names. The
-# generated force-assignment table can predate the attached displays.
+# generated force-assignment table can predate the attached displays. The
+# focused workspace is left alone so the view does not change; the workspace
+# chords pin it on the next switch (WS-4).
 omarchy_pin_workspaces_to_slots() {
-  local rows workspace monitor_id target_id
+  local rows workspace monitor_id target_id focused
+  focused=$(omarchy_focused_workspace || true)
   rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{workspace}|%{monitor-id}' 2>/dev/null | sort -u) || return 1
   while IFS='|' read -r workspace monitor_id; do
     [[ "$workspace" =~ ^[0-9][0-9]$ ]] || continue
+    [ "$workspace" != "$focused" ] || continue
     target_id=$(omarchy_monitor_id_for_slot "${workspace:0:1}") || continue
     [ "$target_id" != "$monitor_id" ] || continue
+    # Pinning shows the workspace, which would hide a focused one there.
+    [ "$("$OMARCHY_AEROSPACE_BIN" list-workspaces --monitor "$target_id" --visible --format '%{workspace}' 2>/dev/null | head -n 1)" != "$focused" ] || continue
     "$OMARCHY_AEROSPACE_BIN" move-workspace-to-monitor --workspace "$workspace" "$target_id" >/dev/null 2>&1 || true
   done <<< "$rows"
 }
@@ -2642,8 +2669,34 @@ guards_clear() {
   done
 }
 
+# AeroSpace cannot see most windows while the screen is locked.
+wait_for_unlock() {
+  while "$WINDOW_STATE_HELPER" screen-locked >/dev/null 2>&1; do
+    sleep "${OMARCHY_TOPOLOGY_LOCK_POLL_SECONDS:-3}"
+  done
+}
+
+# The view follows only a window this replay moved, or leaves a detached
+# workspace, and never overrides a switch the user made in the meantime.
+follow_moved_focus() {
+  local window_id="$1" workspace="$2" now
+  [ -n "$workspace" ] && [ "$(omarchy_focused_workspace || true)" = "$workspace" ] || return 0
+  if [[ "$window_id" =~ ^[0-9]+$ ]]; then
+    now="$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null |
+      awk -F'|' -v id="$window_id" '$1 == id { print $2; exit }')"
+    if [ -n "$now" ] && [ "$now" != "$workspace" ]; then
+      "$OMARCHY_AEROSPACE_BIN" focus --window-id "$window_id" >/dev/null 2>&1 || true
+      return 0
+    fi
+  fi
+  if [[ "$workspace" =~ ^[0-9][0-9]$ ]] && ! omarchy_monitor_id_for_slot "${workspace:0:1}" >/dev/null; then
+    "$OMARCHY_AEROSPACE_BIN" workspace "0${workspace:1:1}" >/dev/null 2>&1 || true
+  fi
+}
+
 # Displays can change again while a replay runs, so check once more after each.
 for _ in 1 2 3; do
+  wait_for_unlock
   current="$(settled_key)" || { log_msg "display topology did not settle; layout replay deferred"; exit 0; }
   previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
   # Nothing recorded yet: the next save records it.
@@ -2657,8 +2710,9 @@ for _ in 1 2 3; do
   [ "$previous" != "$current" ] || exit 0
 
   log_msg "display topology changed from $previous to $current; replaying layout"
-  focused="$("$OMARCHY_AEROSPACE_BIN" list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)"
-  omarchy_repair_detached_monitor_workspaces || true
+  focused_window="$("$OMARCHY_AEROSPACE_BIN" list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)"
+  focused_workspace="$(omarchy_focused_workspace || true)"
+  omarchy_move_windows_to_attached_slots || true
   if ! OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_TOPOLOGY_RESTORE_ATTEMPTS:-2}" OMARCHY_WINDOW_RESTORE_DELAY=1 \
     "$WINDOW_STATE_HELPER" restore-topology >/dev/null 2>&1; then
     log_msg "layout replay failed; it will be retried"
@@ -2666,9 +2720,7 @@ for _ in 1 2 3; do
   fi
   omarchy_repair_app_assigned_workspaces || true
   omarchy_pin_workspaces_to_slots || true
-  if [[ "$focused" =~ ^[0-9]+$ ]]; then
-    "$OMARCHY_AEROSPACE_BIN" focus --window-id "$focused" >/dev/null 2>&1 || true
-  fi
+  follow_moved_focus "$focused_window" "$focused_workspace"
   "$HOME/.config/aerospace/window_state_debounced_save.sh" topology-restored >/dev/null 2>&1 || true
   log_msg "layout replayed for $current"
 done
@@ -2831,7 +2883,9 @@ sub current_topology {
         push @monitors, \%monitor;
     }
     my @parts = map { $_->{slot} . ":" . $_->{kind} . ":" . ($_->{monitor_name} || "") } @monitors;
-    my $key = @parts ? join("||", @parts) : "unknown";
+    # SPEC RST-8: a sleeping display reports no name and is not a real topology.
+    my $asleep = grep { !length($_->{monitor_name} // "") } @monitors;
+    my $key = @parts && !$asleep ? join("||", @parts) : "unknown";
     return {
         key => $key,
         monitors => \@monitors,
@@ -2929,6 +2983,15 @@ sub write_state {
     rename $tmp, $state_file or die "Could not replace $state_file: $!\n";
 }
 
+sub screen_locked {
+    my $ioreg = $ENV{OMARCHY_IOREG_BIN} || "/usr/sbin/ioreg";
+    open my $fh, "-|", $ioreg, "-n", "Root", "-d1", "-a" or return 0;
+    local $/;
+    my $out = <$fh> // "";
+    close $fh;
+    return $out =~ m{CGSSessionScreenIsLocked</key>\s*<true/>} ? 1 : 0;
+}
+
 sub settled_topology {
     open my $fh, "<:encoding(UTF-8)", $settled_topology_file or return "";
     my $key = <$fh> // "";
@@ -2963,6 +3026,10 @@ sub save_state {
     my $settled = settled_topology();
     # The startup timeout save is not a user decision, so it waits as well.
     my $unattended = $mode eq "auto" || $reason eq "startup-incomplete-timeout";
+    if ($unattended && ($topology->{key} eq "unknown" || screen_locked())) {
+        say_and_log("Screen locked or display asleep; skipped window state save ($mode: $reason)");
+        return 0;
+    }
     if ($unattended && length($settled) && $settled ne $topology->{key}) {
         say_and_log("Display topology changed; skipped window state save until its layout is replayed ($mode: $reason)");
         system("/bin/sh", "-c", q{(trap '' HUP; exec "$0") </dev/null >/dev/null 2>&1 &}, $topology_restore) if -x $topology_restore;
@@ -3384,12 +3451,14 @@ if ($command eq "save") {
     restore_state(1);
 } elsif ($command eq "topology") {
     print current_topology()->{key} . "\n";
+} elsif ($command eq "screen-locked") {
+    exit(screen_locked() ? 0 : 1);
 } elsif ($command eq "settled-topology") {
     print settled_topology() . "\n";
 } elsif ($command eq "status") {
     status_state();
 } else {
-    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|status\n";
+    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|screen-locked|status\n";
 }
 WINDOW_STATE_PERL_EOF
 
