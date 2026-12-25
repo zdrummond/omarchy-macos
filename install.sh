@@ -1692,6 +1692,20 @@ omarchy_move_windows_to_attached_slots() {
   done <<< "$rows"
 }
 
+# SPEC LAY-3: replay moves windows directly, so check every workspace that has
+# tiled windows afterwards. One window ID per workspace; focus does not change.
+omarchy_check_workspace_layouts() {
+  local reason="$1" rows workspace window_id
+  local helper="$HOME/.config/aerospace/responsive_layout.sh"
+  [ -x "$helper" ] || return 0
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{workspace}|%{window-id}|%{window-layout}' 2>/dev/null |
+    awk -F'|' '$3 != "floating" && !seen[$1]++ { print $1 "|" $2 }') || return 1
+  while IFS='|' read -r workspace window_id; do
+    [[ "$window_id" =~ ^[0-9]+$ ]] || continue
+    OMARCHY_LAYOUT_GUARD_DELAY=0 "$helper" "$reason-$workspace" "$window_id" </dev/null >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
 # SPEC RST-8: put every non-empty workspace on the display its slot names. The
 # generated force-assignment table can predate the attached displays. The
 # focused workspace is left alone so the view does not change; the workspace
@@ -2736,6 +2750,7 @@ for _ in 1 2 3; do
   fi
   omarchy_repair_app_assigned_workspaces || true
   omarchy_pin_workspaces_to_slots || true
+  omarchy_check_workspace_layouts topology-restored || true
   follow_moved_focus "$focused_window" "$focused_workspace"
   "$HOME/.config/aerospace/window_state_debounced_save.sh" topology-restored >/dev/null 2>&1 || true
   log_msg "layout replayed for $current"
@@ -3504,6 +3519,7 @@ if [ "$command" = "restore" ] && [ -f "$HOME/.config/aerospace/omarchy_space_sta
   # shellcheck source=/dev/null
   source "$HOME/.config/aerospace/omarchy_space_state.sh"
   omarchy_repair_app_assigned_workspaces || true
+  omarchy_check_workspace_layouts restored || true
 fi
 WINDOW_STATE_WRAPPER_EOF
 

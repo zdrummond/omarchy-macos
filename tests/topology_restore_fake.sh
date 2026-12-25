@@ -30,6 +30,8 @@ extract SPACE_STATE_EOF "$CONFIG_DIR/omarchy_space_state.sh"
 extract WINDOW_STATE_PERL_EOF "$CONFIG_DIR/window_state.pl"
 extract WINDOW_STATE_WRAPPER_EOF "$CONFIG_DIR/window_state.sh"
 extract WINDOW_STATE_DEBOUNCED_SAVER_EOF "$CONFIG_DIR/window_state_debounced_save.sh"
+extract RESPONSIVE_LAYOUT_EOF "$CONFIG_DIR/responsive_layout.sh"
+export OMARCHY_MONITOR_FRAME_BIN=/nonexistent OMARCHY_LAYOUT_FALLBACK_WIDTH=1728
 extract TOPOLOGY_RESTORE_EOF "$CONFIG_DIR/topology_restore.sh"
 
 # windows: id|workspace|app|bundle|title    monitors: id|name
@@ -60,11 +62,15 @@ def show(values):
     print(out)
 if cmd == "list-monitors":
     for m in mons: show({"monitor-id": m[0], "monitor-name": m[1], "monitor-appkit-nsscreen-screens-id": m[0]})
+elif cmd == "layout":
+    open(f"{d}/layouts", "a").write(" ".join([next(w[1] for w in wins if w[0] == opt("--window-id"))] + args) + "\n")
+elif cmd == "list-windows" and "--count" in args:
+    print(sum(w[1] == opt("--workspace") for w in wins))
 elif cmd == "list-windows":
     for w in wins:
         if "--focused" in args and w[0] != focus: continue
         if opt("--workspace") and w[1] != opt("--workspace"): continue
-        show({"window-id": w[0], "workspace": w[1], "app-name": w[2], "app-bundle-id": w[3], "window-title": w[4], "monitor-id": mon(w[1])})
+        show({"window-id": w[0], "workspace": w[1], "app-name": w[2], "app-bundle-id": w[3], "window-title": w[4], "window-layout": "floating" if w[2] == "Floaty" else "h_tiles", "monitor-id": mon(w[1])})
 elif cmd == "list-workspaces":
     ws = focusws if "--focused" in args else visible.get(opt("--monitor") or ids[0])
     if "--focused" in args: fmt = "%{workspace}"
@@ -210,6 +216,22 @@ sleep 5
 awk -F'|' -v OFS='|' '{$2 = "17"} {print}' "$TMP_ROOT/all" > "$FAKE_DIR/w" && mv "$FAKE_DIR/w" "$FAKE_DIR/windows"
 wait
 expect 'windows listed late' '10|07 11|05 13|09'
+
+# SPEC LAY-3: a workspace the replay leaves crowded becomes an accordion,
+# through a tiled window; the others keep their tiles.
+monitors "$LAPTOP" "$DESK"
+replay
+cp "$FAKE_DIR/windows" "$TMP_ROOT/all"
+printf '%s\n' '20|17|Floaty|x.floaty|f' '21|17|Preview|com.apple.Preview|a' '22|17|Preview|com.apple.Preview|b' |
+  cat - "$TMP_ROOT/all" > "$FAKE_DIR/windows"
+monitors "$LAPTOP"
+: > "$FAKE_DIR/layouts"
+look_at 13 09
+replay
+[[ "$(cat "$FAKE_DIR/layouts")" == '07 --window-id 21 accordion horizontal vertical' ]] ||
+  fail "crowded workspace layouts: $(cat "$FAKE_DIR/layouts")"
+no_focus_calls 'layout check'
+cp "$TMP_ROOT/all" "$FAKE_DIR/windows"; put 10 07
 
 # Never while another restore runs.
 monitors "$LAPTOP" "$DESK"

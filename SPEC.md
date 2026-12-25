@@ -344,8 +344,9 @@ Verified by: none.
 its estimated split width falls below 640 points per window
 (`OMARCHY_LAYOUT_MIN_TILE_WIDTH`). For a new window, placement finishes first.
 The check then applies to the window's final workspace by window ID, and MUST
-NOT change the temporary source workspace.
-Verified by: `responsive_layout`.
+NOT change the temporary source workspace. After a layout replay or restore
+(RST-1, RST-7, RST-8) it runs once for every workspace that has windows.
+Verified by: `responsive_layout`, `topology_restore`.
 
 ## SAV — Saving window state
 
