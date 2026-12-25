@@ -14,6 +14,7 @@ export FAKE_DIR="$TMP_ROOT/fake"
 export OMARCHY_WINDOW_STATE_LOG="$TMP_ROOT/window_state.log"
 export OMARCHY_AEROSPACE_BIN="$TMP_ROOT/aerospace"
 export OMARCHY_TOPOLOGY_SETTLE_SECONDS=1
+export OMARCHY_TOPOLOGY_WINDOWS_WAIT_SECONDS=2
 export OMARCHY_TOPOLOGY_LOCK_POLL_SECONDS=0.2
 export OMARCHY_IOREG_BIN="$TMP_ROOT/ioreg"
 export OMARCHY_WINDOW_STATE_DEBOUNCE_SECONDS=0
@@ -194,6 +195,21 @@ expect 'after unlock' '10|17 11|05 13|09'
 monitors "$LAPTOP"
 replay
 expect 'back on the laptop' '10|07 11|05 13|09'
+
+# AeroSpace lists windows again only some seconds after the change, on whatever
+# workspace is focused. Replay waits for them.
+monitors "$LAPTOP" "$DESK"
+replay
+expect 'desk again' '10|17 11|05 13|09'
+"$CONFIG_DIR/window_state.sh" save auto periodic >/dev/null
+cp "$FAKE_DIR/windows" "$TMP_ROOT/all"
+awk -F'|' '$1 == 11' "$TMP_ROOT/all" > "$FAKE_DIR/windows"
+monitors "$LAPTOP"
+OMARCHY_TOPOLOGY_WINDOWS_WAIT_SECONDS=15 replay &
+sleep 5
+awk -F'|' -v OFS='|' '{$2 = "17"} {print}' "$TMP_ROOT/all" > "$FAKE_DIR/w" && mv "$FAKE_DIR/w" "$FAKE_DIR/windows"
+wait
+expect 'windows listed late' '10|07 11|05 13|09'
 
 # Never while another restore runs.
 monitors "$LAPTOP" "$DESK"

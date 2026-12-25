@@ -2617,6 +2617,7 @@ LOG_FILE="${OMARCHY_WINDOW_STATE_LOG:-/tmp/omarchy_window_state.log}"
 WINDOW_STATE_HELPER="$HOME/.config/aerospace/window_state.sh"
 SETTLE_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_SECONDS:-3}"
 SETTLE_MAX_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_MAX_SECONDS:-60}"
+WINDOWS_WAIT_SECONDS="${OMARCHY_TOPOLOGY_WINDOWS_WAIT_SECONDS:-20}"
 GUARD_WAIT_SECONDS="${OMARCHY_TOPOLOGY_GUARD_WAIT_SECONDS:-180}"
 
 log_msg() {
@@ -2676,6 +2677,19 @@ wait_for_unlock() {
   done
 }
 
+# AeroSpace lists windows again one by one after a display change. A window
+# closed since the last save never comes back, so the wait is bounded.
+wait_for_windows() {
+  local deadline=$((SECONDS + WINDOWS_WAIT_SECONDS))
+  until "$WINDOW_STATE_HELPER" windows-listed >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      log_msg "some saved windows are still not listed after ${WINDOWS_WAIT_SECONDS}s; replaying without them"
+      return 0
+    fi
+    sleep 1
+  done
+}
+
 # The view follows only a window this replay moved, or leaves a detached
 # workspace, and never overrides a switch the user made in the meantime.
 follow_moved_focus() {
@@ -2705,6 +2719,8 @@ for _ in 1 2 3; do
     log_msg "restore still active; layout replay for changed displays deferred"
     exit 0
   fi
+  wait_for_windows
+  [ "$("$WINDOW_STATE_HELPER" topology 2>/dev/null || true)" = "$current" ] || continue
   # A restore that was running may already have handled this topology.
   previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
   [ "$previous" != "$current" ] || exit 0
@@ -2998,6 +3014,15 @@ sub settled_topology {
     close $fh;
     chomp $key;
     return $key;
+}
+
+# SPEC RST-8: true once every window saved before the display change is listed.
+sub saved_windows_listed {
+    my $state = read_state() or return 1;
+    my $snapshot = ref($state->{snapshots}) eq "HASH" ? $state->{snapshots}{settled_topology()} : undef;
+    return 1 unless ref($snapshot) eq "HASH" && ref($snapshot->{windows}) eq "ARRAY";
+    my %live = map { ($_->{window_id} => 1) } current_windows(1);
+    return !grep { !$live{$_->{window_id} // ""} } @{$snapshot->{windows}};
 }
 
 sub settle_topology {
@@ -3453,12 +3478,14 @@ if ($command eq "save") {
     print current_topology()->{key} . "\n";
 } elsif ($command eq "screen-locked") {
     exit(screen_locked() ? 0 : 1);
+} elsif ($command eq "windows-listed") {
+    exit(saved_windows_listed() ? 0 : 1);
 } elsif ($command eq "settled-topology") {
     print settled_topology() . "\n";
 } elsif ($command eq "status") {
     status_state();
 } else {
-    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|screen-locked|status\n";
+    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|screen-locked|windows-listed|status\n";
 }
 WINDOW_STATE_PERL_EOF
 
@@ -5830,8 +5857,12 @@ case "$mode" in
     show_complete
     ;;
   refresh|*)
-    if [ -e "$STARTUP_RESTORE_GUARD" ] || [ -e "$RESTORE_GUARD" ]; then
+    # SPEC BAR-6: only startup restore shows and clears this banner. A replay or
+    # manual restore holds RESTORE_GUARD but would never take the banner down.
+    if [ -e "$STARTUP_RESTORE_GUARD" ]; then
       show_active
+      # Startup restore may have finished, and cleared the banner, meanwhile.
+      [ -e "$STARTUP_RESTORE_GUARD" ] || exec "${BASH_SOURCE[0]}" refresh
     elif [ -e "$PARTIAL_RESTORE_GUARD" ]; then
       show_incomplete
     elif issues="$(accessibility_issues)" && [ -n "$issues" ]; then

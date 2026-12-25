@@ -453,6 +453,9 @@ were the last time those displays were connected.
   has switched workspace since the replay started.
 - Replay waits while the screen is locked, and ignores displays that report no
   name (asleep), because AeroSpace cannot see most windows then.
+- After a display change AeroSpace can take several seconds to list every window
+  again. Replay waits until every window in the layout saved before the change
+  is listed, for at most 20 s (`OMARCHY_TOPOLOGY_WINDOWS_WAIT_SECONDS`).
 - Saved windows that are no longer open are ignored. They do not set the
   incomplete marker (RST-6).
 - Replay waits for a running restore or incomplete marker to clear.
@@ -503,7 +506,9 @@ Verified by: none.
 incomplete it stays visible with `Restore incomplete` until RST-6 clears.
 Clearing MUST hide every restore-status item, including per-monitor items like
 `restore_status.0`, and remove stale labels and backgrounds, even when
-AeroSpace monitor discovery is unavailable. Status and label updates are
+AeroSpace monitor discovery is unavailable. An RST-8 replay or manual restore
+MUST NOT show `Restoring windows`, and a refresh that overlaps the end of
+startup restore MUST NOT leave it showing. Status and label updates are
 bounded (5 s): a hung query may skip an update but MUST NOT block restore
 cleanup or the incomplete-marker expiry.
 Verified by: `sketchybar_restore_status`.
