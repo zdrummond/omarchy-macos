@@ -1246,6 +1246,13 @@ workspace_force_assignment_toml() {
   done
 }
 
+# SPEC WS-3: config-version 1 kept every force-assigned workspace alive while
+# empty. Version 2 needs them listed. Reads the assignment table on stdin.
+persistent_workspaces_toml() {
+  awk -F'"' '/^"[0-9][0-9]" = / { list = list (list == "" ? "" : ", ") "\"" $2 "\"" }
+    END { printf "persistent-workspaces = [%s]\n", list }'
+}
+
 # SPEC KEY-8: registered hotkeys still fire while another app holds macOS
 # Secure Input, unlike skhd's event tap. AeroSpace owns these Control+Option
 # workspace chords so switching keeps working then. macOS refuses Option-only
@@ -1261,8 +1268,9 @@ secure_input_workspace_bindings_toml() {
 write_aerospace_config() {
   info "Writing Aerospace config..."
 
-  local workspace_force_assignments secure_input_workspace_bindings
+  local workspace_force_assignments persistent_workspaces secure_input_workspace_bindings
   workspace_force_assignments=$(workspace_force_assignment_toml)
+  persistent_workspaces=$(printf '%s\n' "$workspace_force_assignments" | persistent_workspaces_toml)
   secure_input_workspace_bindings=$(secure_input_workspace_bindings_toml)
 
   cat > "$AEROSPACE_CFG" << AEROSPACE_EOF
@@ -1272,7 +1280,11 @@ write_aerospace_config() {
 # Docs: https://nikitabobko.github.io/AeroSpace/guide
 # =============================================================================
 
+config-version = 2
+
 # ── Behavior ──────────────────────────────────────────────────────────────────
+# Workspaces AeroSpace keeps while empty: the force-assigned external slots.
+${persistent_workspaces}
 after-startup-command = ['exec-and-forget ~/.config/aerospace/startup_restore.sh']
 exec-on-workspace-change = ['/bin/bash', '-c', '~/.config/aerospace/workspace_change_log.sh "\$AEROSPACE_PREV_WORKSPACE" "\$AEROSPACE_FOCUSED_WORKSPACE"']
 

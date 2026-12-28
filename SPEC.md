@@ -162,8 +162,10 @@ workspace-to-monitor assignments from the displays attached at that time:
 `10`–`19` to the first external, `20`–`29` to the second, and `30`–`39` only
 when a third is attached. Missing external slots MUST NOT be forced onto the
 built-in display. Slot-0 workspaces are left unforced so the built-in display
-keeps its visible workspace while an external display switches.
-Verified by: `hotkey_alignment`, `space_switch_monitor`.
+keeps its visible workspace while an external display switches. The config uses
+AeroSpace `config-version = 2` and lists exactly the force-assigned workspaces
+as `persistent-workspaces`, so they exist while empty.
+Verified by: `hotkey_alignment`, `space_switch_monitor`, `aerospace_config`.
 
 **WS-4 Pin before activate.** Every monitor-scoped switch focuses the resolved
 monitor and pins the requested workspace to it before activating it, so
