@@ -12,8 +12,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   die "missing skhd move-and-follow generation\n"
     unless $source =~ /write_binding "lalt \+ shift - \$key" "\$HOME\/\.config\/aerospace\/goto_space\.sh \$key --move-follow"/;
 
-  die "missing skhd no-follow generation\n"
-    unless $source =~ /write_binding "lalt \+ shift \+ ctrl - \$key" "\$HOME\/\.config\/aerospace\/goto_space\.sh \$key --move"/;
+  # SPEC KEY-5/KEY-8: move-without-follow is an AeroSpace Control+Option chord
+  # so it survives Secure Input; skhd no longer generates it.
+  die "skhd must not generate the no-follow number chord\n"
+    if $source =~ /write_binding "lalt \+ shift \+ ctrl - \$key"/;
+  die "missing AeroSpace no-follow generation\n"
+    unless $source =~ /printf "ctrl-alt-shift-%s = \x27exec-and-forget ~\/\.config\/aerospace\/goto_space\.sh %s --move\x27\\n" "\$key" "\$key"/;
 
   # App assignments live in one shell table used by new-window placement.
   my @assignments = (
@@ -31,7 +35,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
       unless $source =~ /$quoted\) printf '\''$workspace\\n'\''; return 0 ;;/;
   }
   die "missing bundle assignments for agent apps\n"
-    unless $source =~ /com\.anthropic\.claudefordesktop\|com\.google\.GeminiMacOS\|com\.openai\.chat\)\n\s*printf '\''06\\n'\''/;
+    unless $source =~ /com\.anthropic\.claudefordesktop\|com\.anthropic\.aibo\.macOS\|com\.google\.GeminiMacOS\|com\.openai\.chat\)\n\s*printf '\''06\\n'\''/;
 
   die "per-app window-detected rules must not run their own placement\n"
     if $source =~ /run = '\''exec-and-forget [^'\'']*(?:assigned_window_rehome|unassigned_window_rehome)/ ||
@@ -98,5 +102,26 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   die "move helper no longer checks responsive layout after moves\n"
     unless $source =~ /responsive_layout\.sh" "move-node-to-workspace-\$TARGET"/;
 ' "$ROOT/install.sh"
+
+# SPEC WS-3: generate the config head with fake displays and check that version 2
+# lists exactly the force-assigned workspaces, before the first TOML table.
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+eval "$(sed -n '/^workspace_force_assignment_toml() {/,/^}/p; /^persistent_workspaces_toml() {/,/^}/p' "$ROOT/install.sh")"
+aerospace() { printf '%s\n' "$FAKE_MONITORS"; }
+persistent() { workspace_force_assignment_toml | persistent_workspaces_toml; }
+
+FAKE_MONITORS='1|Built-in Retina Display'
+[ "$(persistent)" = 'persistent-workspaces = []' ] ||
+  fail "built-in display alone must not add persistent workspaces: $(persistent)"
+FAKE_MONITORS=$'1|Built-in Retina Display\n2|External A'
+[ "$(persistent)" = 'persistent-workspaces = ["10", "11", "12", "13", "14", "15", "16", "17", "18", "19"]' ] ||
+  fail "external slot 1 must be persistent: $(persistent)"
+FAKE_MONITORS=$'1|Built-in Retina Display\n2|External A\n3|External B'
+[ "$(persistent | grep -o '"[12][0-9]"' | sort -u | wc -l | tr -d ' ')" = 20 ] ||
+  fail "external slots 1 and 2 must be persistent: $(persistent)"
+
+head_keys=$(sed -n '/ << AEROSPACE_EOF$/,/^\${workspace_force_assignments}$/p' "$ROOT/install.sh")
+grep -qx 'config-version = 2' <<< "$head_keys" || fail 'config-version 2 must precede the first table'
+grep -qx '\${persistent_workspaces}' <<< "$head_keys" || fail 'persistent-workspaces must precede the first table'
 
 printf 'aerospace_config_fake.sh: all checks passed\n'

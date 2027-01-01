@@ -37,14 +37,18 @@ omarchy_repair_detached_monitor_workspaces() {
 omarchy_switch_workspace_on_slot_monitor() {
   printf 'switch:%s\n' "$1" >> "$OMARCHY_TEST_LOG"
 }
+
+omarchy_record_explicit_placement() {
+  printf 'explicit:%s:%s:%s\n' "$1" "$2" "${3:-}" >> "$OMARCHY_TEST_LOG"
+}
 EOF
 
 cat > "$FAKE_BIN/aerospace" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'aerospace:%s\n' "$*" >> "$OMARCHY_TEST_LOG"
-if [[ "$*" == "list-windows --focused --format %{window-id}" ]]; then
-  printf '99\n'
+if [[ "$*" == "list-windows --focused --format %{window-id}|%{app-bundle-id}" ]]; then
+  printf '99|com.example.app\n'
 fi
 EOF
 chmod +x "$FAKE_BIN/aerospace"
@@ -72,20 +76,32 @@ export PATH="$FAKE_BIN:$PATH"
 export OMARCHY_TEST_LOG="$LOG_FILE"
 
 "$CONFIG_DIR/goto_space.sh" 5 --move
-expected=$'repair\naerospace:move-node-to-workspace 05\nsave:move-node-to-workspace-05\nresponsive:move-node-to-workspace-05'
+# APP-6: explicit moves record the moved window's new home.
+expected=$'repair\naerospace:list-windows --focused --format %{window-id}|%{app-bundle-id}\naerospace:move-node-to-workspace 05\nexplicit:99:com.example.app:05\nsave:move-node-to-workspace-05\nresponsive:move-node-to-workspace-05'
 actual="$(cat "$LOG_FILE")"
-[[ "$actual" == "$expected" ]]
+[[ "$actual" == "$expected" ]] || { printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 
 : > "$LOG_FILE"
 "$CONFIG_DIR/goto_space.sh" 7 --move-follow
-expected=$'repair\naerospace:list-windows --focused --format %{window-id}\naerospace:move-node-to-workspace 07\nswitch:07\naerospace:focus --window-id 99\nsave:move-node-to-workspace-07\nresponsive:move-node-to-workspace-07\nhide-bar'
+expected=$'repair\naerospace:list-windows --focused --format %{window-id}|%{app-bundle-id}\naerospace:move-node-to-workspace 07\nexplicit:99:com.example.app:07\nswitch:07\naerospace:focus --window-id 99\nsave:move-node-to-workspace-07\nresponsive:move-node-to-workspace-07\nhide-bar'
 actual="$(cat "$LOG_FILE")"
-[[ "$actual" == "$expected" ]]
+[[ "$actual" == "$expected" ]] || { printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 
 : > "$LOG_FILE"
 "$CONFIG_DIR/goto_space.sh" 3
 expected=$'repair\nswitch:03\nresponsive:workspace-03\nhide-bar'
 actual="$(cat "$LOG_FILE")"
 [[ "$actual" == "$expected" ]]
+
+# APP-6: the move-to-monitor chord records the window; its new workspace is
+# looked up after the move.
+awk '/cat > "\$WINDOW_STATE_MONITOR_MOVE_HELPER" << '\''WINDOW_STATE_MONITOR_MOVE_HELPER_EOF'\''/{in_block=1; next} /^WINDOW_STATE_MONITOR_MOVE_HELPER_EOF$/{exit} in_block{print}' \
+  "$ROOT/install.sh" > "$CONFIG_DIR/move_node_to_monitor_and_save.sh"
+chmod +x "$CONFIG_DIR/move_node_to_monitor_and_save.sh"
+: > "$LOG_FILE"
+"$CONFIG_DIR/move_node_to_monitor_and_save.sh" right
+expected=$'aerospace:list-windows --focused --format %{window-id}|%{app-bundle-id}\naerospace:move-node-to-monitor right\nexplicit:99:com.example.app:\nsave:move-node-to-monitor-right\nresponsive:move-node-to-monitor-right'
+actual="$(cat "$LOG_FILE")"
+[[ "$actual" == "$expected" ]] || { printf 'expected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 
 printf 'goto_space_fake.sh: all checks passed\n'

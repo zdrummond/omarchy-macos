@@ -339,7 +339,8 @@ let sections = [
     Section(title: "Workspaces", color: mauve, rows: [
         Row(key: "⌥ 1-0", action: "Switch workspace"),
         Row(key: "⌥ ⇧ 1-0", action: "Move and follow"),
-        Row(key: "⌥ ⇧ ⌃ 1-0", action: "Move without follow"),
+        Row(key: "⌃ ⌥ ⇧ 1-0", action: "Move without follow"),
+        Row(key: "⌃ ⌥ 1-0", action: "Go to workspace (Secure Input)"),
         Row(key: "⌥ Tab", action: "Next workspace"),
         Row(key: "⌥ ⇧ Tab", action: "Previous workspace"),
         Row(key: "⌥ ⌘ Tab", action: "Former workspace"),
@@ -1245,11 +1246,32 @@ workspace_force_assignment_toml() {
   done
 }
 
+# SPEC WS-3: config-version 1 kept every force-assigned workspace alive while
+# empty. Version 2 needs them listed. Reads the assignment table on stdin.
+persistent_workspaces_toml() {
+  awk -F'"' '/^"[0-9][0-9]" = / { list = list (list == "" ? "" : ", ") "\"" $2 "\"" }
+    END { printf "persistent-workspaces = [%s]\n", list }'
+}
+
+# SPEC KEY-8: registered hotkeys still fire while another app holds macOS
+# Secure Input, unlike skhd's event tap. AeroSpace owns these Control+Option
+# workspace chords so switching keeps working then. macOS refuses Option-only
+# registered hotkeys, hence Control.
+secure_input_workspace_bindings_toml() {
+  local key
+  for key in 1 2 3 4 5 6 7 8 9 0; do
+    printf "ctrl-alt-%s = 'exec-and-forget ~/.config/aerospace/goto_space.sh %s'\n" "$key" "$key"
+    printf "ctrl-alt-shift-%s = 'exec-and-forget ~/.config/aerospace/goto_space.sh %s --move'\n" "$key" "$key"
+  done
+}
+
 write_aerospace_config() {
   info "Writing Aerospace config..."
 
-  local workspace_force_assignments
+  local workspace_force_assignments persistent_workspaces secure_input_workspace_bindings
   workspace_force_assignments=$(workspace_force_assignment_toml)
+  persistent_workspaces=$(printf '%s\n' "$workspace_force_assignments" | persistent_workspaces_toml)
+  secure_input_workspace_bindings=$(secure_input_workspace_bindings_toml)
 
   cat > "$AEROSPACE_CFG" << AEROSPACE_EOF
 # =============================================================================
@@ -1258,7 +1280,11 @@ write_aerospace_config() {
 # Docs: https://nikitabobko.github.io/AeroSpace/guide
 # =============================================================================
 
+config-version = 2
+
 # ── Behavior ──────────────────────────────────────────────────────────────────
+# Workspaces AeroSpace keeps while empty: the force-assigned external slots.
+${persistent_workspaces}
 after-startup-command = ['exec-and-forget ~/.config/aerospace/startup_restore.sh']
 exec-on-workspace-change = ['/bin/bash', '-c', '~/.config/aerospace/workspace_change_log.sh "\$AEROSPACE_PREV_WORKSPACE" "\$AEROSPACE_FOCUSED_WORKSPACE"']
 
@@ -1288,11 +1314,14 @@ outer.top        = 8    # SketchyBar floats on demand, no reserved space needed
 outer.right      = 8
 
 # ── Hotkey modes ──────────────────────────────────────────────────────────
-# skhd owns all user-facing global bindings so left and right Option can be
+# skhd owns the left-Option bindings so left and right Option can be
 # distinguished and terminal apps can receive native Option/Meta input.
-# AeroSpace remains the command engine. Native Input mode is intentionally
-# empty and is selected by ~/.config/aerospace/native_input_mode.sh.
+# AeroSpace remains the command engine. Its own bindings are only the
+# Control+Option workspace chords (SPEC KEY-8), which still fire while another
+# app holds macOS Secure Input. Native Input mode is intentionally empty and is
+# selected by ~/.config/aerospace/native_input_mode.sh.
 [mode.main.binding]
+${secure_input_workspace_bindings}
 
 [mode.native_input.binding]
 
@@ -1654,6 +1683,60 @@ omarchy_repair_detached_monitor_workspaces() {
   done <<< "$rows"
 }
 
+# SPEC RST-8: move windows off detached slots and legacy single-digit
+# workspaces. Unlike omarchy_repair_detached_monitor_workspaces, this never
+# changes the focused monitor or workspace.
+omarchy_move_windows_to_attached_slots() {
+  local rows count window_id workspace monitor_id slot target
+  count=$(omarchy_attached_monitor_count) || return 1
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}|%{monitor-id}' 2>/dev/null) || return 1
+  while IFS='|' read -r window_id workspace monitor_id; do
+    [[ "$window_id" =~ ^[0-9]+$ ]] || continue
+    if [[ "$workspace" =~ ^[0-9]$ ]]; then
+      slot=$(omarchy_slot_for_monitor_id "$monitor_id" 2>/dev/null || printf '0')
+      target="${slot}${workspace}"
+    elif [[ "$workspace" =~ ^[0-9][0-9]$ ]] && [ "${workspace:0:1}" -ge "$count" ]; then
+      target="0${workspace:1:1}"
+    else
+      continue
+    fi
+    "$OMARCHY_AEROSPACE_BIN" move-node-to-workspace --window-id "$window_id" "$target" >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
+# SPEC LAY-3: replay moves windows directly, so check every workspace that has
+# tiled windows afterwards. One window ID per workspace; focus does not change.
+omarchy_check_workspace_layouts() {
+  local reason="$1" rows workspace window_id
+  local helper="$HOME/.config/aerospace/responsive_layout.sh"
+  [ -x "$helper" ] || return 0
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{workspace}|%{window-id}|%{window-layout}' 2>/dev/null |
+    awk -F'|' '$3 != "floating" && !seen[$1]++ { print $1 "|" $2 }') || return 1
+  while IFS='|' read -r workspace window_id; do
+    [[ "$window_id" =~ ^[0-9]+$ ]] || continue
+    OMARCHY_LAYOUT_GUARD_DELAY=0 "$helper" "$reason-$workspace" "$window_id" </dev/null >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
+# SPEC RST-8: put every non-empty workspace on the display its slot names. The
+# generated force-assignment table can predate the attached displays. The
+# focused workspace is left alone so the view does not change; the workspace
+# chords pin it on the next switch (WS-4).
+omarchy_pin_workspaces_to_slots() {
+  local rows workspace monitor_id target_id focused
+  focused=$(omarchy_focused_workspace || true)
+  rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{workspace}|%{monitor-id}' 2>/dev/null | sort -u) || return 1
+  while IFS='|' read -r workspace monitor_id; do
+    [[ "$workspace" =~ ^[0-9][0-9]$ ]] || continue
+    [ "$workspace" != "$focused" ] || continue
+    target_id=$(omarchy_monitor_id_for_slot "${workspace:0:1}") || continue
+    [ "$target_id" != "$monitor_id" ] || continue
+    # Pinning shows the workspace, which would hide a focused one there.
+    [ "$("$OMARCHY_AEROSPACE_BIN" list-workspaces --monitor "$target_id" --visible --format '%{workspace}' 2>/dev/null | head -n 1)" != "$focused" ] || continue
+    "$OMARCHY_AEROSPACE_BIN" move-workspace-to-monitor --workspace "$workspace" "$target_id" >/dev/null 2>&1 || true
+  done <<< "$rows"
+}
+
 omarchy_assigned_workspace_for_app() {
   local app_name="$1"
   local bundle_id="$2"
@@ -1668,7 +1751,7 @@ omarchy_assigned_workspace_for_app() {
   esac
 
   case "$bundle_id" in
-    com.anthropic.claudefordesktop|com.google.GeminiMacOS|com.openai.chat)
+    com.anthropic.claudefordesktop|com.anthropic.aibo.macOS|com.google.GeminiMacOS|com.openai.chat)
       printf '06\n'
       return 0
       ;;
@@ -1764,6 +1847,41 @@ omarchy_nearest_empty_unnamed_workspace() {
   printf '%s\n' "$target"
 }
 
+# Explicit placement records (SPEC APP-6): window-id|bundle-id|workspace for
+# windows the user moved with a move chord. Placement treats the recorded
+# workspace as the window's home. Restore clears the file.
+omarchy_explicit_placements_file() {
+  printf '%s\n' "${OMARCHY_EXPLICIT_PLACEMENTS:-${TMPDIR:-/tmp}/omarchy_explicit_placements}"
+}
+
+omarchy_record_explicit_placement() {
+  local window_id="${1:-}" bundle_id="${2:-}" workspace="${3:-}" file tmp
+  [[ "$window_id" =~ ^[0-9]+$ ]] || return 0
+  [ -n "$bundle_id" ] || return 0
+  if [ -z "$workspace" ]; then
+    workspace=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null |
+      awk -F'|' -v id="$window_id" '$1 == id { print $2; exit }') || true
+  fi
+  [[ "$workspace" =~ ^[0-9][0-9]$ ]] || return 0
+  file=$(omarchy_explicit_placements_file)
+  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || return 0
+  {
+    if [ -f "$file" ]; then
+      awk -F'|' -v id="$window_id" '$1 != id' "$file" | tail -n 199
+    fi
+    printf '%s|%s|%s\n' "$window_id" "$bundle_id" "$workspace"
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  mv "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+}
+
+omarchy_explicit_workspace_for_window() {
+  local file
+  file=$(omarchy_explicit_placements_file)
+  [ -f "$file" ] || return 1
+  awk -F'|' -v id="${1:-}" -v bundle="${2:-}" \
+    '$1 == id && $2 == bundle { ws = $3 } END { if (ws == "") exit 1; print ws }' "$file"
+}
+
 omarchy_repair_app_assigned_workspaces() {
   local rows line window_id workspace app_name bundle_id target
   rows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}|%{app-name}|%{app-bundle-id}' 2>/dev/null) || return 1
@@ -1843,10 +1961,12 @@ WORKSPACE_CHANGE_LOG_EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One placement decision for every newly detected window. A window moves only
-# when it is a launch: its app has no older window on the workspace where it
-# appeared, and that app is frontmost there. Every launch move follows, in one
-# AeroSpace command. Anything else stays where it was created.
+# One placement decision for every newly detected window (SPEC PLC, APP-5).
+# A launch (app frontmost where its window appeared) moves to its destination
+# and the view follows, in one AeroSpace command. An assigned app's tiled
+# window always goes home (its explicit placement, else its assigned
+# workspace); when it is not a launch it moves without follow. Other windows
+# stay where they were created.
 source "$HOME/.config/aerospace/omarchy_space_state.sh"
 
 TMP_ROOT="${TMPDIR:-/tmp}"
@@ -1972,9 +2092,14 @@ if [ "$layout" = "floating" ]; then
 fi
 
 assigned=$(omarchy_assigned_workspace_for_app "$app_name" "$bundle_id" 2>/dev/null || true)
+home=""
 if [ -n "$assigned" ]; then
-  if [ "$assigned" = "$workspace" ]; then
-    check_responsive_layout "assigned-window-settled-$assigned"
+  # APP-5/APP-6: home is where the user explicitly put this window, else the
+  # app's assigned workspace.
+  home=$(omarchy_explicit_workspace_for_window "$window_id" "$bundle_id" 2>/dev/null || true)
+  [[ "$home" =~ ^[0-9][0-9]$ ]] || home="$assigned"
+  if [ "$home" = "$workspace" ]; then
+    check_responsive_layout "assigned-window-settled-$home"
     exit 0
   fi
 elif ! omarchy_is_named_workspace "$workspace"; then
@@ -2013,8 +2138,26 @@ windows=$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{w
 # The app was already here: a new window (Cmd-N) splits next to its older
 # windows. Window ids increase, so lower ids are the windows that came first;
 # windows created alongside this one in the same launch are not counted.
-if awk -F'|' -v id="$window_id" -v ws="$workspace" -v bundle="$bundle_id" \
-  '($1 + 0) < (id + 0) && $2 == ws && $3 == bundle { found = 1 } END { exit !found }' <<< "$windows"; then
+# For an assigned app this holds only beside a window the user explicitly
+# placed here (PLC-7); the new window inherits that placement.
+older_here=$(awk -F'|' -v id="$window_id" -v ws="$workspace" -v bundle="$bundle_id" \
+  '($1 + 0) < (id + 0) && $2 == ws && $3 == bundle { print $1 }' <<< "$windows")
+stays_beside=0
+if [ -n "$older_here" ]; then
+  if [ -z "$assigned" ]; then
+    stays_beside=1
+  else
+    while IFS= read -r older_id; do
+      [ -n "$older_id" ] || continue
+      if [ "$(omarchy_explicit_workspace_for_window "$older_id" "$bundle_id" 2>/dev/null || true)" = "$workspace" ]; then
+        stays_beside=1
+        omarchy_record_explicit_placement "$window_id" "$bundle_id" "$workspace" || true
+        break
+      fi
+    done <<< "$older_here"
+  fi
+fi
+if [ "$stays_beside" -eq 1 ]; then
   log_msg "app already on workspace; window stays window=$window_id workspace=$workspace app=$app_name bundle=$bundle_id; no rehome or follow"
   check_responsive_layout "window-detected-settled-$workspace"
   exit 0
@@ -2032,13 +2175,25 @@ while :; do
   sleep 0.05
 done
 if [ "$front" != "$bundle_id|$workspace" ]; then
+  if [ -n "$assigned" ]; then
+    # APP-5/PLC-8: not a launch, but assigned windows still go home. Without
+    # follow, so the view and focus stay where the user is.
+    if "$OMARCHY_AEROSPACE_BIN" move-node-to-workspace --window-id "$window_id" "$home" >/dev/null 2>&1; then
+      log_msg "assigned window moved home without follow window=$window_id from=$workspace to=$home app=$app_name bundle=$bundle_id focused=${front:-none}"
+      record_layout "assigned-home-$home"
+    else
+      log_msg "assigned window home move failed window=$window_id from=$workspace to=$home app=$app_name bundle=$bundle_id"
+      check_responsive_layout "window-detected-move-failed-$workspace"
+    fi
+    exit 0
+  fi
   log_msg "app not frontmost on its workspace; window stays window=$window_id workspace=$workspace app=$app_name bundle=$bundle_id focused=${front:-none}; no rehome or follow"
   check_responsive_layout "window-detected-settled-$workspace"
   exit 0
 fi
 
 if [ -n "$assigned" ]; then
-  target="$assigned"
+  target="$home"
 else
   target=$(omarchy_nearest_empty_unnamed_workspace "$workspace" "$windows" "$window_id" 2>/dev/null || true)
 fi
@@ -2448,16 +2603,173 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# SPEC RST-1: apps can reopen their windows long after AeroSpace starts, so
+# replay keeps matching until the RST-6 grace deadline rather than stopping
+# early and leaving late windows wherever they open.
+RESTORE_DEADLINE=""
+RESTORE_ATTEMPTS_DEFAULT=30
+if [[ "$INCOMPLETE_CLEAR_DELAY" =~ ^[0-9]+$ ]] && [ "$INCOMPLETE_CLEAR_DELAY" -gt 0 ] && \
+  [[ "$STARTED_AT" =~ ^[0-9]+$ ]]; then
+  RESTORE_DEADLINE=$((STARTED_AT + INCOMPLETE_CLEAR_DELAY))
+  RESTORE_ATTEMPTS_DEFAULT=300
+fi
+
 printf '%s\n' "$$" > "$STARTUP_RESTORE_GUARD"
 restore_status active
 "$HOME/.config/aerospace/repair_spaces.sh" || true
-OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS:-30}" \
+OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_STARTUP_WINDOW_RESTORE_ATTEMPTS:-$RESTORE_ATTEMPTS_DEFAULT}" \
 OMARCHY_WINDOW_RESTORE_DELAY="${OMARCHY_STARTUP_WINDOW_RESTORE_DELAY:-1}" \
+OMARCHY_WINDOW_RESTORE_DEADLINE="$RESTORE_DEADLINE" \
   "$HOME/.config/aerospace/window_state.sh" restore || RESTORE_RESULT="incomplete"
 "$HOME/.config/aerospace/repair_spaces.sh" --detached-only || true
 STARTUP_RESTORE_EOF
 
   chmod +x "$AEROSPACE_DIR/startup_restore.sh"
+
+  cat > "$AEROSPACE_DIR/topology_restore.sh" << 'TOPOLOGY_RESTORE_EOF'
+#!/usr/bin/env bash
+# SPEC RST-8: replay the saved layout after a display is attached or removed.
+# Runs on every display or wake event and exits when nothing changed.
+set -euo pipefail
+
+source "$HOME/.config/aerospace/omarchy_space_state.sh"
+
+TMP_ROOT="${TMPDIR:-/tmp}"
+STARTUP_RESTORE_GUARD="${OMARCHY_WINDOW_STARTUP_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_startup_restore_active}"
+RESTORE_GUARD="${OMARCHY_WINDOW_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_restore_active}"
+PARTIAL_RESTORE_GUARD="${OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD:-$TMP_ROOT/omarchy_window_state_restore_incomplete}"
+LOCK_DIR="$TMP_ROOT/omarchy_topology_restore.lock"
+LOG_FILE="${OMARCHY_WINDOW_STATE_LOG:-/tmp/omarchy_window_state.log}"
+WINDOW_STATE_HELPER="$HOME/.config/aerospace/window_state.sh"
+SETTLE_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_SECONDS:-3}"
+SETTLE_MAX_SECONDS="${OMARCHY_TOPOLOGY_SETTLE_MAX_SECONDS:-60}"
+WINDOWS_WAIT_SECONDS="${OMARCHY_TOPOLOGY_WINDOWS_WAIT_SECONDS:-20}"
+GUARD_WAIT_SECONDS="${OMARCHY_TOPOLOGY_GUARD_WAIT_SECONDS:-180}"
+
+log_msg() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >> "$LOG_FILE"
+}
+
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [ -z "$owner" ]; then
+    # The owner may not have written its pid yet.
+    sleep 1
+    owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    exit 0
+  fi
+  rm -rf "$LOCK_DIR"
+  mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+printf '%s\n' "$$" > "$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR"' EXIT
+
+# Print the display topology once it has held still for SETTLE_SECONDS.
+settled_key() {
+  local key previous="" stable=0 waited=0
+  while [ "$waited" -le "$SETTLE_MAX_SECONDS" ]; do
+    key="$("$WINDOW_STATE_HELPER" topology 2>/dev/null || true)"
+    if [ -n "$key" ] && [ "$key" != "unknown" ] && [ "$key" = "$previous" ]; then
+      stable=$((stable + 1))
+    else
+      stable=0
+    fi
+    if [ "$stable" -ge "$SETTLE_SECONDS" ] && [ -n "$key" ] && [ "$key" != "unknown" ]; then
+      printf '%s\n' "$key"
+      return 0
+    fi
+    previous="$key"
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+guards_clear() {
+  local waited=0
+  while [ -e "$STARTUP_RESTORE_GUARD" ] || [ -e "$RESTORE_GUARD" ] || [ -e "$PARTIAL_RESTORE_GUARD" ]; do
+    [ "$waited" -lt "$GUARD_WAIT_SECONDS" ] || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# AeroSpace cannot see most windows while the screen is locked.
+wait_for_unlock() {
+  while "$WINDOW_STATE_HELPER" screen-locked >/dev/null 2>&1; do
+    sleep "${OMARCHY_TOPOLOGY_LOCK_POLL_SECONDS:-3}"
+  done
+}
+
+# AeroSpace lists windows again one by one after a display change. A window
+# closed since the last save never comes back, so the wait is bounded.
+wait_for_windows() {
+  local deadline=$((SECONDS + WINDOWS_WAIT_SECONDS))
+  until "$WINDOW_STATE_HELPER" windows-listed >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      log_msg "some saved windows are still not listed after ${WINDOWS_WAIT_SECONDS}s; replaying without them"
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+# The view follows only a window this replay moved, or leaves a detached
+# workspace, and never overrides a switch the user made in the meantime.
+follow_moved_focus() {
+  local window_id="$1" workspace="$2" now
+  [ -n "$workspace" ] && [ "$(omarchy_focused_workspace || true)" = "$workspace" ] || return 0
+  if [[ "$window_id" =~ ^[0-9]+$ ]]; then
+    now="$("$OMARCHY_AEROSPACE_BIN" list-windows --all --format '%{window-id}|%{workspace}' 2>/dev/null |
+      awk -F'|' -v id="$window_id" '$1 == id { print $2; exit }')"
+    if [ -n "$now" ] && [ "$now" != "$workspace" ]; then
+      "$OMARCHY_AEROSPACE_BIN" focus --window-id "$window_id" >/dev/null 2>&1 || true
+      return 0
+    fi
+  fi
+  if [[ "$workspace" =~ ^[0-9][0-9]$ ]] && ! omarchy_monitor_id_for_slot "${workspace:0:1}" >/dev/null; then
+    "$OMARCHY_AEROSPACE_BIN" workspace "0${workspace:1:1}" >/dev/null 2>&1 || true
+  fi
+}
+
+# Displays can change again while a replay runs, so check once more after each.
+for _ in 1 2 3; do
+  wait_for_unlock
+  current="$(settled_key)" || { log_msg "display topology did not settle; layout replay deferred"; exit 0; }
+  previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
+  # Nothing recorded yet: the next save records it.
+  [ -n "$previous" ] && [ "$previous" != "$current" ] || exit 0
+  if ! guards_clear; then
+    log_msg "restore still active; layout replay for changed displays deferred"
+    exit 0
+  fi
+  wait_for_windows
+  [ "$("$WINDOW_STATE_HELPER" topology 2>/dev/null || true)" = "$current" ] || continue
+  # A restore that was running may already have handled this topology.
+  previous="$("$WINDOW_STATE_HELPER" settled-topology 2>/dev/null || true)"
+  [ "$previous" != "$current" ] || exit 0
+
+  log_msg "display topology changed from $previous to $current; replaying layout"
+  focused_window="$("$OMARCHY_AEROSPACE_BIN" list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)"
+  focused_workspace="$(omarchy_focused_workspace || true)"
+  omarchy_move_windows_to_attached_slots || true
+  if ! OMARCHY_WINDOW_RESTORE_ATTEMPTS="${OMARCHY_TOPOLOGY_RESTORE_ATTEMPTS:-2}" OMARCHY_WINDOW_RESTORE_DELAY=1 \
+    "$WINDOW_STATE_HELPER" restore-topology >/dev/null 2>&1; then
+    log_msg "layout replay failed; it will be retried"
+    exit 0
+  fi
+  omarchy_repair_app_assigned_workspaces || true
+  omarchy_pin_workspaces_to_slots || true
+  omarchy_check_workspace_layouts topology-restored || true
+  follow_moved_focus "$focused_window" "$focused_workspace"
+  "$HOME/.config/aerospace/window_state_debounced_save.sh" topology-restored >/dev/null 2>&1 || true
+  log_msg "layout replayed for $current"
+done
+TOPOLOGY_RESTORE_EOF
+
+  chmod +x "$AEROSPACE_DIR/topology_restore.sh"
   success "space state helper written to $AEROSPACE_DIR/omarchy_space_state.sh"
 }
 
@@ -2484,12 +2796,21 @@ my $state_file = $ENV{OMARCHY_WINDOW_STATE_FILE} || "$home/.config/aerospace/oma
 my $log_file = $ENV{OMARCHY_WINDOW_STATE_LOG} || "/tmp/omarchy_window_state.log";
 my $restore_attempts = $ENV{OMARCHY_WINDOW_RESTORE_ATTEMPTS} || 120;
 my $restore_delay = $ENV{OMARCHY_WINDOW_RESTORE_DELAY} || 2;
+# SPEC RST-1: optional epoch-seconds deadline after which replay stops even
+# when attempts remain (startup restore passes the RST-6 grace deadline).
+my $restore_deadline = $ENV{OMARCHY_WINDOW_RESTORE_DEADLINE} || 0;
+$restore_deadline = 0 unless $restore_deadline =~ /^\d+$/;
 my $save_wait_attempts = $ENV{OMARCHY_WINDOW_SAVE_WAIT_ATTEMPTS} || 60;
 my $skip_empty_save = $ENV{OMARCHY_WINDOW_SKIP_EMPTY_SAVE} || 0;
 my $tmp_dir = $ENV{TMPDIR} || "/tmp";
+my $explicit_placements = $ENV{OMARCHY_EXPLICIT_PLACEMENTS} || "$tmp_dir/omarchy_explicit_placements";
 my $restore_guard = $ENV{OMARCHY_WINDOW_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_active";
 my $startup_restore_guard = $ENV{OMARCHY_WINDOW_STARTUP_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_startup_restore_active";
 my $partial_restore_guard = $ENV{OMARCHY_WINDOW_PARTIAL_RESTORE_GUARD} || "$tmp_dir/omarchy_window_state_restore_incomplete";
+# SPEC SAV-3, RST-8: key of the topology whose layout was last replayed or
+# saved. While it differs from the attached displays, automatic saves wait.
+my $settled_topology_file = $ENV{OMARCHY_WINDOW_SETTLED_TOPOLOGY} || "$tmp_dir/omarchy_window_settled_topology";
+my $topology_restore = $ENV{OMARCHY_TOPOLOGY_RESTORE_HELPER} || "$home/.config/aerospace/topology_restore.sh";
 my $debounced_saver = $ENV{OMARCHY_WINDOW_DEBOUNCED_SAVER} || "$home/.config/aerospace/window_state_debounced_save.sh";
 my $history_limit = $ENV{OMARCHY_WINDOW_STATE_HISTORY_LIMIT} || 5;
 my $sep = "\x1f";
@@ -2605,7 +2926,9 @@ sub current_topology {
         push @monitors, \%monitor;
     }
     my @parts = map { $_->{slot} . ":" . $_->{kind} . ":" . ($_->{monitor_name} || "") } @monitors;
-    my $key = @parts ? join("||", @parts) : "unknown";
+    # SPEC RST-8: a sleeping display reports no name and is not a real topology.
+    my $asleep = grep { !length($_->{monitor_name} // "") } @monitors;
+    my $key = @parts && !$asleep ? join("||", @parts) : "unknown";
     return {
         key => $key,
         monitors => \@monitors,
@@ -2661,6 +2984,7 @@ sub assigned_workspace {
     return "04" if $app =~ /Ghostty|WezTerm|Warp|iTerm2/i;
     return "05" if $app =~ /Zed|Antigravity/i;
     return "06" if $bundle eq "com.anthropic.claudefordesktop";
+    return "06" if $bundle eq "com.anthropic.aibo.macOS";
     return "06" if $bundle eq "com.google.GeminiMacOS";
     return "06" if $bundle eq "com.openai.chat";
     return "06" if $app =~ /ChatGPT/i;
@@ -2702,6 +3026,40 @@ sub write_state {
     rename $tmp, $state_file or die "Could not replace $state_file: $!\n";
 }
 
+sub screen_locked {
+    my $ioreg = $ENV{OMARCHY_IOREG_BIN} || "/usr/sbin/ioreg";
+    open my $fh, "-|", $ioreg, "-n", "Root", "-d1", "-a" or return 0;
+    local $/;
+    my $out = <$fh> // "";
+    close $fh;
+    return $out =~ m{CGSSessionScreenIsLocked</key>\s*<true/>} ? 1 : 0;
+}
+
+sub settled_topology {
+    open my $fh, "<:encoding(UTF-8)", $settled_topology_file or return "";
+    my $key = <$fh> // "";
+    close $fh;
+    chomp $key;
+    return $key;
+}
+
+# SPEC RST-8: true once every window saved before the display change is listed.
+sub saved_windows_listed {
+    my $state = read_state() or return 1;
+    my $snapshot = ref($state->{snapshots}) eq "HASH" ? $state->{snapshots}{settled_topology()} : undef;
+    return 1 unless ref($snapshot) eq "HASH" && ref($snapshot->{windows}) eq "ARRAY";
+    my %live = map { ($_->{window_id} => 1) } current_windows(1);
+    return !grep { !$live{$_->{window_id} // ""} } @{$snapshot->{windows}};
+}
+
+sub settle_topology {
+    my ($key) = @_;
+    return if !length($key || "") || $key eq "unknown";
+    open my $fh, ">:encoding(UTF-8)", $settled_topology_file or return;
+    print {$fh} "$key\n";
+    close $fh;
+}
+
 sub save_state {
     my ($mode, $reason) = @_;
     $mode ||= "manual";
@@ -2717,7 +3075,23 @@ sub save_state {
     unlink $partial_restore_guard if $mode ne "auto";
     wait_for_aerospace($save_wait_attempts) or die "AeroSpace is not reachable; cannot save window state\n";
     my $topology = current_topology();
+    my $settled = settled_topology();
+    # The startup timeout save is not a user decision, so it waits as well.
+    my $unattended = $mode eq "auto" || $reason eq "startup-incomplete-timeout";
+    if ($unattended && ($topology->{key} eq "unknown" || screen_locked())) {
+        say_and_log("Screen locked or display asleep; skipped window state save ($mode: $reason)");
+        return 0;
+    }
+    if ($unattended && length($settled) && $settled ne $topology->{key}) {
+        say_and_log("Display topology changed; skipped window state save until its layout is replayed ($mode: $reason)");
+        system("/bin/sh", "-c", q{(trap '' HUP; exec "$0") </dev/null >/dev/null 2>&1 &}, $topology_restore) if -x $topology_restore;
+        return 0;
+    }
     my @windows = prepare_windows_for_save(current_windows(1));
+    if ($unattended && current_topology()->{key} ne $topology->{key}) {
+        say_and_log("Display topology changed during save; skipped ($mode: $reason)");
+        return 0;
+    }
     if ($skip_empty_save && !@windows && -f $state_file) {
         say_and_log("No windows found; leaving existing window state at $state_file");
         return 0;
@@ -2758,6 +3132,7 @@ sub save_state {
         snapshots => $snapshots,
     };
     write_state($state);
+    settle_topology($key);
 
     say_and_log("Saved " . scalar(@windows) . " windows for topology $key to $state_file ($mode: $reason)");
 }
@@ -2811,6 +3186,9 @@ sub target_workspace {
         $target = remap_workspace($base, $snapshot->{topology}, $current_topology);
     }
     $target = "0$target" if $target =~ /^[0-9]$/;
+    # SPEC RST-8: a snapshot can hold workspaces of a display that was already
+    # detached when it was saved.
+    $target = target_workspace_v1($target, monitor_count($current_topology));
     return "08" if $target eq "02" || $target eq "2";
     return $target;
 }
@@ -2895,13 +3273,22 @@ sub topology_score {
 }
 
 sub selected_snapshot {
-    my ($state, $current_topology) = @_;
+    my ($state, $current_topology, $previous_key) = @_;
     if (($state->{format_version} || 1) == 2 && ref($state->{snapshots}) eq "HASH") {
         my $key = $current_topology->{key};
         if (ref($state->{snapshots}{$key}) eq "HASH" && ref($state->{snapshots}{$key}{windows}) eq "ARRAY") {
             my %snapshot = %{$state->{snapshots}{$key}};
             $snapshot{format_version} = 2;
             return (\%snapshot, 1, "exact topology");
+        }
+
+        # SPEC RST-8: with no layout for these displays, start from the one in
+        # use just before the change rather than an old look-alike topology.
+        if (length($previous_key || "") && ref($state->{snapshots}{$previous_key}) eq "HASH"
+            && ref($state->{snapshots}{$previous_key}{windows}) eq "ARRAY") {
+            my %snapshot = %{$state->{snapshots}{$previous_key}};
+            $snapshot{format_version} = 2;
+            return (\%snapshot, 0, "previous topology $previous_key");
         }
 
         my ($best_key, $best_score);
@@ -2934,7 +3321,10 @@ sub schedule_post_restore_save {
     return 0;
 }
 
+my $replayed_topology = "";
+
 sub restore_state_inner {
+    my ($topology_change) = @_;
     unless (-f $state_file) {
         say_and_log("No saved window state at $state_file; skipping exact restore");
         return 1;
@@ -2942,10 +3332,20 @@ sub restore_state_inner {
     wait_for_aerospace(60) or die "AeroSpace is not reachable; cannot restore window state\n";
 
     my $state = read_state();
+    if ($topology_change && !$state) {
+        log_msg("could not parse $state_file; no layout to replay");
+        return 1;
+    }
     die "Could not parse $state_file\n" unless $state;
 
     my $current_topology = current_topology();
-    my ($snapshot, $exact_topology, $selection_reason) = selected_snapshot($state, $current_topology);
+    $replayed_topology = $current_topology->{key};
+    my ($snapshot, $exact_topology, $selection_reason) =
+        selected_snapshot($state, $current_topology, $topology_change ? settled_topology() : "");
+    if ($topology_change && !$snapshot) {
+        log_msg("no saved layout to replay");
+        return 1;
+    }
     die "No usable window snapshot in $state_file\n" unless $snapshot && ref($snapshot->{windows}) eq "ARRAY";
 
     my @saved = @{$snapshot->{windows}};
@@ -3028,6 +3428,7 @@ sub restore_state_inner {
         }
 
         last if $attempt == $restore_attempts;
+        last if $restore_deadline && time() >= $restore_deadline;
         sleep $restore_delay;
     }
 
@@ -3044,15 +3445,23 @@ sub restore_state_inner {
 }
 
 sub restore_state {
+    my ($topology_change) = @_;
     make_path(state_dir());
     if (open my $fh, ">", $restore_guard) {
         print {$fh} timestamp() . "\n";
         close $fh;
     }
-    my $complete = eval { restore_state_inner() };
+    my $complete = eval { restore_state_inner($topology_change) };
     my $err = $@;
+    # Displays that changed again during the replay still need their own.
+    settle_topology($replayed_topology || current_topology()->{key}) unless $err;
     unlink $restore_guard;
+    # SPEC APP-3: restore returns assigned apps to their assigned workspaces,
+    # so explicit placements from before it no longer apply.
+    unlink $explicit_placements;
     die $err if $err;
+    # SPEC RST-8: windows closed since that snapshot are not coming back.
+    return 0 if $topology_change;
     if ($complete) {
         unlink $partial_restore_guard;
     } else {
@@ -3090,10 +3499,20 @@ if ($command eq "save") {
     save_state($mode, $reason);
 } elsif ($command eq "restore") {
     restore_state();
+} elsif ($command eq "restore-topology") {
+    restore_state(1);
+} elsif ($command eq "topology") {
+    print current_topology()->{key} . "\n";
+} elsif ($command eq "screen-locked") {
+    exit(screen_locked() ? 0 : 1);
+} elsif ($command eq "windows-listed") {
+    exit(saved_windows_listed() ? 0 : 1);
+} elsif ($command eq "settled-topology") {
+    print settled_topology() . "\n";
 } elsif ($command eq "status") {
     status_state();
 } else {
-    die "usage: window_state.sh save|restore|status\n";
+    die "usage: window_state.sh save|restore|restore-topology|topology|settled-topology|screen-locked|windows-listed|status\n";
 }
 WINDOW_STATE_PERL_EOF
 
@@ -3112,6 +3531,7 @@ if [ "$command" = "restore" ] && [ -f "$HOME/.config/aerospace/omarchy_space_sta
   # shellcheck source=/dev/null
   source "$HOME/.config/aerospace/omarchy_space_state.sh"
   omarchy_repair_app_assigned_workspaces || true
+  omarchy_check_workspace_layouts restored || true
 fi
 WINDOW_STATE_WRAPPER_EOF
 
@@ -3207,7 +3627,13 @@ set -euo pipefail
 
 DIRECTION="${1:?usage: move_node_to_monitor_and_save.sh left|right|up|down|next|prev}"
 
+source "$HOME/.config/aerospace/omarchy_space_state.sh"
+
+window_id="" bundle_id=""
+IFS='|' read -r window_id bundle_id < <(aerospace list-windows --focused --format '%{window-id}|%{app-bundle-id}' 2>/dev/null | head -n 1 || true) || true
 aerospace move-node-to-monitor "$DIRECTION"
+# SPEC APP-6: the window's new workspace becomes its home.
+omarchy_record_explicit_placement "$window_id" "$bundle_id" || true
 "$HOME/.config/aerospace/window_state_debounced_save.sh" "move-node-to-monitor-$DIRECTION" >/dev/null 2>&1 || true
 "$HOME/.config/aerospace/responsive_layout.sh" "move-node-to-monitor-$DIRECTION" >/dev/null 2>&1 || true
 WINDOW_STATE_MONITOR_MOVE_HELPER_EOF
@@ -3430,10 +3856,17 @@ omarchy_monitor_id_for_slot "$TARGET_SLOT" >/dev/null || {
 
 omarchy_repair_detached_monitor_workspaces || true
 
+focused_window() {
+  window_id="" bundle_id=""
+  IFS='|' read -r window_id bundle_id < <(aerospace list-windows --focused --format '%{window-id}|%{app-bundle-id}' 2>/dev/null | head -n 1 || true) || true
+}
+
 case "$ACTION" in
   --move-follow)
-    window_id=$(aerospace list-windows --focused --format '%{window-id}' 2>/dev/null | head -n 1 || true)
+    focused_window
     aerospace move-node-to-workspace "$TARGET"
+    # SPEC APP-6: an explicit move makes this workspace the window's home.
+    omarchy_record_explicit_placement "$window_id" "$bundle_id" "$TARGET" || true
     omarchy_switch_workspace_on_slot_monitor "$TARGET"
     if [[ "$window_id" =~ ^[0-9]+$ ]]; then
       aerospace focus --window-id "$window_id" >/dev/null 2>&1 || true
@@ -3443,7 +3876,9 @@ case "$ACTION" in
     "$HOME/.config/sketchybar/plugins/hide_bar.sh" >/dev/null 2>&1 || true
     ;;
   --move)
+    focused_window
     aerospace move-node-to-workspace "$TARGET"
+    omarchy_record_explicit_placement "$window_id" "$bundle_id" "$TARGET" || true
     "$HOME/.config/aerospace/window_state_debounced_save.sh" "move-node-to-workspace-$TARGET" >/dev/null 2>&1 || true
     "$HOME/.config/aerospace/responsive_layout.sh" "move-node-to-workspace-$TARGET" >/dev/null 2>&1 || true
     ;;
@@ -4524,7 +4959,6 @@ SKHD_EOF
   for key in 1 2 3 4 5 6 7 8 9 0; do
     write_binding "lalt - $key" "$HOME/.config/aerospace/goto_space.sh $key"
     write_binding "lalt + shift - $key" "$HOME/.config/aerospace/goto_space.sh $key --move-follow"
-    write_binding "lalt + shift + ctrl - $key" "$HOME/.config/aerospace/goto_space.sh $key --move"
   done
 
   write_binding 'lalt - tab' '$HOME/.config/aerospace/workspace_cycle.sh next'
@@ -5194,6 +5628,14 @@ wait_for_config_build() {
   [ ! -d "$CONFIG_LOCK_DIR" ]
 }
 
+# SPEC RST-8: the layout replay settles and deduplicates on its own, so it runs
+# for every event, including those the bar reload below throttles.
+TOPOLOGY_RESTORE_HELPER="$HOME/.config/aerospace/topology_restore.sh"
+if [ -x "$TOPOLOGY_RESTORE_HELPER" ]; then
+  # Not nohup: on macOS it fails without a console, as under launchd.
+  (trap '' HUP; exec "$TOPOLOGY_RESTORE_HELPER") </dev/null >/dev/null 2>&1 &
+fi
+
 current_signature="$(topology_signature)"
 [ -n "$current_signature" ] || exit 0
 
@@ -5443,8 +5885,12 @@ case "$mode" in
     show_complete
     ;;
   refresh|*)
-    if [ -e "$STARTUP_RESTORE_GUARD" ] || [ -e "$RESTORE_GUARD" ]; then
+    # SPEC BAR-6: only startup restore shows and clears this banner. A replay or
+    # manual restore holds RESTORE_GUARD but would never take the banner down.
+    if [ -e "$STARTUP_RESTORE_GUARD" ]; then
       show_active
+      # Startup restore may have finished, and cleared the banner, meanwhile.
+      [ -e "$STARTUP_RESTORE_GUARD" ] || exec "${BASH_SOURCE[0]}" refresh
     elif [ -e "$PARTIAL_RESTORE_GUARD" ]; then
       show_incomplete
     elif issues="$(accessibility_issues)" && [ -n "$issues" ]; then

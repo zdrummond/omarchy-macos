@@ -1,5 +1,9 @@
 # omarchy-macos Keyboard Shortcuts
 
+The installed key map. The rules behind it (KEY and TXT requirements) are in
+[SPEC.md](SPEC.md); if this page and the spec disagree, the spec is right and
+this page has a bug.
+
 **Left Option (`L⌥`) is Omarchy Super. Right Option (`R⌥`) remains native
 macOS input, including terminal Meta input.** Left Option shortcuts work in
 every app, including Ghostty, WezTerm, Warp, iTerm2, and Terminal.
@@ -18,12 +22,20 @@ use slots `1`, `2`, and `3` when attached.
 | --- | --- |
 | L⌥ + 1–0 | Switch to workspace 1–10 on the current monitor |
 | L⌥ + Shift + 1–0 | Move focused window and follow it |
-| L⌥ + Shift + Control + 1–0 | Move focused window without following |
+| Control + Option + Shift + 1–0 | Move focused window without following |
+| Control + Option + 1–0 | Switch to workspace 1–10, even while Secure Input is on |
 | L⌥ + Tab | Next workspace |
 | L⌥ + Shift + Tab | Previous workspace |
 | L⌥ + Command + Tab | Return to the former workspace |
 
-Standard **Command + Tab** remains the macOS application switcher.
+Moving a window with L⌥ + Shift + 1–0, Control + Option + Shift + 1–0, or to another monitor with
+L⌥ + Shift + Control + Arrow, makes that workspace the window's home: an
+assigned app's window otherwise always returns to its assigned workspace.
+
+Standard **Command + Tab** remains the macOS application switcher. It lists
+running apps, not windows: an app whose last window was closed (with L⌥ + W,
+for example) is still running and shows no window when chosen. Click its Dock
+icon to reopen a window, or quit it with Command + Q.
 
 ## Text Navigation
 
@@ -103,11 +115,14 @@ placement as any other app launch.
 
 ## Diagnostics
 
-Secure Input can prevent AeroSpace and skhd from receiving global keyboard
-events. Use a terminal for this diagnostic because a shortcut may not fire
-while Secure Input is active.
+While any app holds macOS Secure Input (a focused password field, a terminal's
+Secure Keyboard Entry, or a web app that keeps it after losing focus), skhd
+receives no keys, so the L⌥ chords stop working. The Control + Option chords
+above are registered with macOS through AeroSpace and keep working: use
+Control + Option + 1–0 to switch workspaces until the holder lets go. To see
+who holds it:
 
 ```sh
-./install.sh secure-input
-./install.sh secure-input --watch
+./omarchy.sh secure-input
+./omarchy.sh secure-input --watch
 ```

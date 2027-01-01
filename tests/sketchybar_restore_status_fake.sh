@@ -96,4 +96,28 @@ touch "$STARTUP_GUARD"
 flattened="$(tr '\n' ' ' < "$LOG_FILE")"
 [[ "$flattened" == *"<label=Restoring windows>"* ]]
 
+# SPEC BAR-6: a replay or manual restore never shows the banner, because
+# nothing would take it down again.
+rm -f "$STARTUP_GUARD" "$PREVIOUS_STATE"
+touch "$TMPDIR/omarchy_window_state_restore_active"
+: > "$LOG_FILE"
+"$CONFIG_DIR/plugins/restore_status.sh" refresh
+if grep -q 'Restoring windows' "$LOG_FILE"; then echo 'replay showed the startup banner' >&2; exit 1; fi
+rm -f "$TMPDIR/omarchy_window_state_restore_active"
+
+# Startup restore finishes while a refresh is drawing: the banner goes away.
+cat > "$FAKE_BIN/sketchybar" <<'EOF'
+#!/usr/bin/env bash
+printf '%s ' "$@" >> "$OMARCHY_SKETCHYBAR_LOG"
+printf '\n' >> "$OMARCHY_SKETCHYBAR_LOG"
+case "$*" in *"Restoring windows"*) rm -f "$TMPDIR/omarchy_window_state_startup_restore_active" ;; esac
+EOF
+touch "$STARTUP_GUARD"
+: > "$LOG_FILE"
+"$CONFIG_DIR/plugins/restore_status.sh" refresh
+grep -q 'Restoring windows' "$LOG_FILE" || { echo 'startup banner was not shown' >&2; exit 1; }
+if ! sed '1,/Restoring windows/d' "$LOG_FILE" | grep -q -- '--remove restore_status.0'; then
+  echo 'late refresh left the startup banner showing' >&2; exit 1
+fi
+
 printf 'sketchybar_restore_status_fake.sh: all checks passed\n'

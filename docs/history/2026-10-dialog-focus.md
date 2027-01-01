@@ -1,10 +1,15 @@
-# Dialog and focus protection plan
+# History: dialog and focus protection (Sept–Oct 2026)
 
-> **Superseded 2026-10-25.** The Dock launch broker, Chrome service
-> integration, and legacy Chrome rehome helper described below were removed.
-> New-window follow is now the single launch-placement rule in `SPEC.md`
-> ("Launch placement protects named spaces and follows launches"). This file
-> is kept as the incident and investigation history.
+> **Archived.** This is the investigation record behind the October 2026
+> placement redesign, kept for evidence. It is not contract and not a task
+> list. On 2026-10-25 the Dock launch broker, the Chrome service integration
+> and the legacy Chrome rehome helper described below were removed. New-window
+> placement became the single launch rule now specified as `PLC-1`–`PLC-12` in
+> [SPEC.md](../../SPEC.md), and their removal is `INS-5`. The helper scripts
+> named below (`assigned_window_rehome.sh`, `unassigned_window_rehome.sh`) no
+> longer exist. Whether the unimplemented dialog-classification plan is still
+> needed is tracked in [#6](https://github.com/zdrummond/omarchy-macos/issues/6).
+> Temporary backup paths quoted below were not durable and are gone.
 
 Status: broader dialog protection is planned, not implemented. The October 9
 incident fix exempts known Steam toasts at detection and removes all automatic
